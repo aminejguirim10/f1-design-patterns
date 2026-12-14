@@ -1,8 +1,5 @@
 /**
  * ============================================================================
- * ARCHITECTURE LOGICIELLE GoF (Gang of Four)
- * Conforme au cours du Prof. Haythem GHAZOUANI
- * ============================================================================
  * Chaque patron possède désormais son propre fichier modulaire et son sous-dossier dédié :
  * - lib/race/patterns/singleton/race-event-bus.ts
  * - lib/race/patterns/state/race-state.ts

@@ -66,9 +66,6 @@ export function DesignPatternsInspector({ patterns, simulation, onClose }: Props
                   Actifs en temps réel
                 </span>
               </h2>
-              <p className="text-xs text-zinc-400">
-                Conforme au cours de M. Haythem GHAZOUANI · Démonstration d'exécution POO
-              </p>
             </div>
           </div>
           <button
