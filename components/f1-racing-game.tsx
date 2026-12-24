@@ -3,9 +3,10 @@
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, Flag, Gauge, Pause, Play, Radio, RotateCcw, ShieldAlert, Volume2, VolumeX, Wrench, Zap, ZoomIn, ZoomOut } from 'lucide-react'
-import { DrivingInput, PaceMode, RaceSession, RaceSimulation, RaceSnapshot } from '@/lib/race/simulation'
+import { DrivingInput, PaceMode, RaceSession, RaceSimulation, RaceSnapshot, SimCar } from '@/lib/race/simulation'
 import { GRID, RaceObserver, RaceStatus } from '@/lib/race/patterns'
 import { RaceAudio } from '@/lib/race/race-audio'
+import { TRACK_LIST, TrackId, getTrack } from '@/lib/race/track'
 import { DesignPatternsInspector } from '@/components/design-patterns-inspector'
 
 const F1RaceScene = dynamic(() => import('@/components/f1-race-scene').then((module) => module.F1RaceScene), {
@@ -26,6 +27,82 @@ const sessionNames: Record<RaceSession, string> = { practice: 'ESSAIS LIBRES', q
 const sessionOrder: RaceSession[] = ['practice', 'qualifying', 'race']
 const formatLapTime = (time: number | null) => time === null ? '--:--.---' : `${String(Math.floor(time / 60)).padStart(2, '0')}:${(time % 60).toFixed(3).padStart(6, '0')}`
 
+// Dynamic SVG minimap rendered from the active Grand Prix route and DRS zones
+function buildMinimapData(trackId: TrackId) {
+  const track = getTrack(trackId)
+  const route = track.route
+  const bounds = route.reduce(
+    (acc, p) => ({
+      minX: Math.min(acc.minX, p.x),
+      maxX: Math.max(acc.maxX, p.x),
+      minZ: Math.min(acc.minZ, p.z),
+      maxZ: Math.max(acc.maxZ, p.z),
+    }),
+    { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity },
+  )
+  const pad = 10
+  const spanX = Math.max(1, bounds.maxX - bounds.minX)
+  const spanZ = Math.max(1, bounds.maxZ - bounds.minZ)
+  const toMap = (x: number, z: number) => ({
+    x: pad + ((x - bounds.minX) / spanX) * (120 - pad * 2),
+    y: pad + ((z - bounds.minZ) / spanZ) * (74 - pad * 2),
+  })
+  const pointAt = (progress: number) => {
+    const wrapped = ((progress % 1) + 1) % 1
+    const scaled = wrapped * route.length
+    const i0 = Math.floor(scaled) % route.length
+    const i1 = (i0 + 1) % route.length
+    const t = scaled - Math.floor(scaled)
+    return toMap(
+      route[i0].x + (route[i1].x - route[i0].x) * t,
+      route[i0].z + (route[i1].z - route[i0].z) * t,
+    )
+  }
+  const path = route.map((p, i) => {
+    const m = toMap(p.x, p.z)
+    return `${i === 0 ? 'M' : 'L'}${m.x.toFixed(1)},${m.y.toFixed(1)}`
+  }).join(' ') + ' Z'
+  const drsPaths = track.drsZones.map((zone) => {
+    const steps = 8
+    const pts: string[] = []
+    for (let i = 0; i <= steps; i++) {
+      const p = pointAt(zone.start + (zone.end - zone.start) * (i / steps))
+      pts.push(`${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+    }
+    return pts.join(' ')
+  })
+  return { track, path, drsPaths, start: pointAt(0), pointAt }
+}
+
+function TrackMinimap({ cars, trackId }: { cars: SimCar[]; trackId: TrackId }) {
+  const { track, path, drsPaths, start, pointAt } = buildMinimapData(trackId)
+  return (
+    <div className="f1-minimap" aria-label={`Carte du circuit ${track.name}`}>
+      <svg viewBox="0 0 120 74" role="img" aria-label={`Minimap ${track.name}`}>
+        <path d={path} fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth="4" strokeLinejoin="round" />
+        <path d={path} fill="none" stroke="rgba(255,255,255,0.65)" strokeWidth="1.4" strokeLinejoin="round" />
+        {drsPaths.map((d, i) => (
+          <path key={i} d={d} fill="none" stroke="#22c55e" strokeWidth="2.4" strokeLinecap="round" />
+        ))}
+        <circle cx={start.x} cy={start.y} r="2.2" fill="#ffffff" />
+        {cars.filter((c) => !c.isPlayer && !c.retired).map((car) => {
+          const p = pointAt(car.progress)
+          return <circle key={car.id} cx={p.x} cy={p.y} r="1.7" fill={car.color} opacity="0.85" />
+        })}
+        {cars.filter((c) => c.isPlayer).map((car) => {
+          const p = pointAt(car.progress)
+          return (
+            <g key={car.id}>
+              <circle cx={p.x} cy={p.y} r="4.2" fill="#f10808" opacity="0.35" />
+              <circle cx={p.x} cy={p.y} r="2.4" fill="#ff2b2b" stroke="#ffffff" strokeWidth="0.8" />
+            </g>
+          )
+        })}
+      </svg>
+    </div>
+  )
+}
+
 export function F1RacingGame() {
   const simulation = useRef(RaceSimulation.getInstance()).current
   const audio = useRef(RaceAudio.getInstance()).current
@@ -44,9 +121,11 @@ export function F1RacingGame() {
   const starting = useRef(false)
   const onSnapshot = useCallback((next: RaceSnapshot) => setSnapshot(next), [])
   const player = snapshot.cars.find((car) => car.isPlayer)
+  const activeTrack = getTrack(snapshot.trackId)
   const rankedCars = [...snapshot.cars].sort((a, b) => b.progress - a.progress)
   const overallProgress = player ? Math.min(100, (snapshot.raceDistance / snapshot.totalLaps) * 100) : 0
-  const gear = snapshot.speed < 20 ? 'N' : Math.min(8, Math.floor(snapshot.speed / 43) + 1)
+  const gear = snapshot.gear === 0 ? 'N' : snapshot.gear
+  const litLeds = snapshot.running ? Math.round(snapshot.rpm * 10) : 0
 
   useEffect(() => {
     observer.current.observe((event) => {
@@ -142,8 +221,9 @@ export function F1RacingGame() {
     cancelStartCountdown()
     simulation.reset()
     input.current = { ...emptyInput }
-    setRadioMessage(`${sessionNames[snapshot.session]} · ${snapshot.totalLaps} ${snapshot.totalLaps > 1 ? 'tours' : 'tour'} pour signer votre chrono.`)
-    setSnapshot(simulation.snapshot())
+    const next = simulation.snapshot()
+    setRadioMessage(`${sessionNames[next.session]} · ${next.totalLaps} ${next.totalLaps > 1 ? 'tours' : 'tour'} pour signer votre chrono.`)
+    setSnapshot(next)
   }
   const toggleSound = async () => {
     setSoundTouched(true)
@@ -157,11 +237,10 @@ export function F1RacingGame() {
   const toggleStatus = (status: 'safety-car' | 'virtual-safety-car') => {
     if (status === 'safety-car' && snapshot.status === 'virtual-safety-car') return
     if (status === 'virtual-safety-car' && snapshot.status === 'safety-car') return
-    simulation.setStatus(snapshot.status === status ? 'green' : status)
+    const nextStatus = snapshot.status === status ? 'green' : status
+    simulation.setStatus(nextStatus)
     setSnapshot(simulation.snapshot())
-    setRadioMessage(status === 'safety-car'
-      ? snapshot.status === 'safety-car' ? 'Voiture de sécurité rentrée · drapeaux verts.' : 'Safety car déployée · rassemblement derrière la voiture de sécurité.'
-      : snapshot.status === 'virtual-safety-car' ? 'VSC terminée · plein régime autorisé.' : 'VSC déployée · aucun dépassement, conservez le delta minimum.')
+    // RaceEventBus + Observer automatically deliver the official RaceDirector radio message
   }
   const pitStop = () => {
     if (simulation.pitStop()) {
@@ -190,6 +269,14 @@ export function F1RacingGame() {
   const chooseRaceLaps = (laps: number) => {
     if (simulation.setRaceLaps(laps)) setSnapshot(simulation.snapshot())
   }
+  const chooseTrack = (trackId: TrackId) => {
+    if (simulation.setTrack(trackId)) {
+      const next = simulation.snapshot()
+      setSnapshot(next)
+      const track = getTrack(trackId)
+      setRadioMessage(`${track.name} · ${track.tagline} (${track.lengthLabel}).`)
+    }
+  }
   const advanceWeekend = () => {
     if (simulation.advanceWeekend()) {
       setSnapshot(simulation.snapshot())
@@ -211,11 +298,11 @@ export function F1RacingGame() {
   }
 
   return <main className={`f1-page ${snapshot.running ? 'is-racing' : snapshot.finished ? 'is-finished' : 'is-grid'}`} aria-label="Jeu de course de monoplaces Apex GP">
-    <div className="f1-world-canvas"><F1RaceScene simulation={simulation} input={input} audio={audio} audioEnabled={soundOn} cameraZoom={cameraZoom} onSnapshot={onSnapshot}/></div>
+    <div className="f1-world-canvas"><F1RaceScene simulation={simulation} input={input} audio={audio} audioEnabled={soundOn} cameraZoom={cameraZoom} trackId={snapshot.trackId} onSnapshot={onSnapshot}/></div>
     <div className="f1-scene-shade" aria-hidden="true"/>
     <header className="f1-topbar">
-      <a className="f1-brand" href="#race" aria-label="Apex GP, Circuit Riviera"><span className="f1-brand-mark">A</span><span>APEX<span className="f1-brand-light"> / GP</span></span></a>
-      <div className="f1-session"><span className="f1-live-light"/><span>COURSE EN DIRECT</span><i/> <strong>RIVIERA GP</strong><span className="f1-session-divider">·</span><span>SAISON 2026</span></div>
+      <a className="f1-brand" href="#race" aria-label={`Apex GP, ${activeTrack.name}`}><span className="f1-brand-mark">A</span><span>APEX<span className="f1-brand-light"> / GP</span></span></a>
+      <div className="f1-session"><span className="f1-live-light"/><span>COURSE EN DIRECT</span><i/> <strong>{activeTrack.name}</strong><span className="f1-session-divider">·</span><span>SAISON 2026</span></div>
       <div className="f1-top-actions">
         <span className="f1-driver-name"><small>AU VOLANT</small><b>{player?.name ?? 'Lando Norris'}</b></span>
         <button
@@ -233,7 +320,17 @@ export function F1RacingGame() {
     </header>
 
     <section className="f1-telemetry" aria-label="Télémétrie de course">
+      <div className="f1-rpm-leds" aria-hidden="true">
+        {Array.from({ length: 10 }, (_, idx) => {
+          const color = idx < 4 ? 'green' : idx < 7 ? 'red' : 'blue'
+          return <i key={idx} className={`${idx < litLeds ? 'is-on' : ''} is-${color}`} />
+        })}
+      </div>
       <div className={`f1-speed-readout${snapshot.speed > 290 ? ' is-fast' : ''}`}><div className="f1-label"><Gauge/> VITESSE</div><strong>{snapshot.speed}<small> km/h</small></strong><div className={`f1-speed-bar${snapshot.speed > 290 ? ' is-fast' : ''}`}><i style={{ width: `${Math.min(snapshot.speed / 3.45, 100)}%` }}/></div></div>
+      <div className="f1-live-badges">
+        <span className={`f1-chip-badge ${snapshot.drsActive ? 'is-drs-on' : snapshot.inDrsZone ? 'is-drs-ready' : ''}`}>{snapshot.drsActive ? 'DRS OUVERT' : snapshot.inDrsZone ? 'ZONE DRS' : 'DRS OFF'}</span>
+        {snapshot.inSlipstream && <span className="f1-chip-badge is-slip">ASPIRATION</span>}
+      </div>
       <div className="f1-telemetry-row"><div><small>RAPPORT</small><b>{gear}</b></div><span className="f1-divider"/><div className="f1-lap-counter-large"><small>TOUR</small><b>{String(Math.min(snapshot.lap, snapshot.totalLaps)).padStart(2, '0')}<i> / {String(snapshot.totalLaps).padStart(2, '0')}</i></b></div></div>
       <div className="f1-lap-clocks"><div><small>TOUR EN COURS</small><strong>{formatLapTime(snapshot.currentLapTime)}</strong></div><div><small>MEILLEUR TOUR</small><strong>{formatLapTime(snapshot.bestLapTime)}</strong></div></div>
       <div className="f1-race-gap"><span><small>POSITION</small><b>P{String(snapshot.position).padStart(2, '0')}</b></span><span><small>ÉCART</small><b>{snapshot.playerGap}</b></span></div>
@@ -244,11 +341,29 @@ export function F1RacingGame() {
       <div className="f1-board-heading"><span><i className="f1-board-pulse"/> CLASSEMENT</span><small>{sessionNames[snapshot.session]} · {String(Math.min(snapshot.lap, snapshot.totalLaps)).padStart(2, '0')} / {String(snapshot.totalLaps).padStart(2, '0')}</small></div>
       {rankedCars.slice(0, 5).map((car, index) => <div key={car.id} className={`f1-board-row ${car.isPlayer ? 'is-player' : ''}`}><strong>{String(index + 1).padStart(2, '0')}</strong><i style={{ backgroundColor: car.isPlayer ? '#f10808' : car.color }}/><span>{car.isPlayer ? 'VOUS' : car.name.split(' ').at(-1)?.toUpperCase()}</span>{car.isPlayer && <b className="f1-you-tag">YOU</b>}</div>)}
       <div className="f1-progress-label"><span>PROGRESSION</span><strong>{Math.round(overallProgress)}%</strong></div><div className="f1-progress-track"><i style={{ width: `${overallProgress}%` }}/></div>
+      <TrackMinimap cars={snapshot.cars} trackId={snapshot.trackId} />
     </aside>
 
     <section className="f1-start-panel" aria-live="polite">
       {!snapshot.running && !snapshot.finished && <div className="f1-overlay-card">
-        <div className="f1-start-kicker"><span className="f1-grid-indicator"/> RIVIERA GP <span className="f1-start-line"/> {sessionNames[snapshot.session]} · {snapshot.totalLaps} {snapshot.totalLaps > 1 ? 'TOURS' : 'TOUR'}</div>
+        <div className="f1-start-kicker"><span className="f1-grid-indicator"/> {activeTrack.name} <span className="f1-start-line"/> {sessionNames[snapshot.session]} · {snapshot.totalLaps} {snapshot.totalLaps > 1 ? 'TOURS' : 'TOUR'}</div>
+        {snapshot.raceTime === 0 && countdown === null && <div className="f1-gp-selector" role="group" aria-label="Choisir le Grand Prix">
+          <div className="f1-gp-selector-heading"><span>GRAND PRIX</span><small>{activeTrack.lengthLabel}</small></div>
+          <div className="f1-gp-options">
+            {TRACK_LIST.map((track) => (
+              <button
+                type="button"
+                key={track.id}
+                className={`f1-gp-option ${snapshot.trackId === track.id ? 'is-selected' : ''}`}
+                aria-pressed={snapshot.trackId === track.id}
+                onClick={() => chooseTrack(track.id)}
+              >
+                <b>{track.shortName}</b>
+                <small>{track.country}</small>
+              </button>
+            ))}
+          </div>
+        </div>}
         {snapshot.raceTime === 0 && countdown === null && <div className="f1-weekend-flow" aria-label="Progression du week-end de course">
           {sessionOrder.map((session, index) => <button type="button" key={session} className={`f1-weekend-step ${snapshot.session === session ? 'is-current' : ''} ${sessionOrder.indexOf(snapshot.session) > index ? 'is-complete' : ''}`} onClick={() => chooseSession(session)} aria-current={snapshot.session === session ? 'step' : undefined}><span>0{index + 1}</span>{sessionNames[session]}</button>)}
         </div>}
@@ -277,7 +392,7 @@ export function F1RacingGame() {
         <div className="f1-start-hint"><span>↑</span> ACCÉLÉRER <i/> <span>← →</span> PILOTER</div>
       </div>}
       {snapshot.finished && <div className="f1-overlay-card f1-finish-card">
-        <div className="f1-start-kicker"><Flag/> {snapshot.session === 'race' ? 'DRAPEAU À DAMIER' : 'SESSION TERMINÉE'} · RIVIERA GP</div>
+        <div className="f1-start-kicker"><Flag/> {snapshot.session === 'race' ? 'DRAPEAU À DAMIER' : 'SESSION TERMINÉE'} · {activeTrack.name}</div>
         <h1>{snapshot.session === 'race' ? snapshot.position === 1 ? <>COURSE<br/><em>GAGNÉE.</em></> : <>P{snapshot.position}<br/><em>À L’ARRIVÉE.</em></> : <>{sessionNames[snapshot.session]}<br/><em>TERMINÉES.</em></>}</h1>
         <p>{snapshot.session === 'race' ? snapshot.position === 1 ? 'Un week-end parfait. Le trophée est à vous.' : 'Une belle bataille. À vous la revanche.' : `P${snapshot.position} · ${snapshot.bestLapTime !== null ? `meilleur chrono ${formatLapTime(snapshot.bestLapTime)}` : 'session bouclée'}. La prochaine étape vous attend.`}</p>
         <div className="f1-result-grid" aria-label="Résultats de la session"><div><small>TEMPS TOTAL</small><strong>{formatLapTime(snapshot.raceTime)}</strong></div><div><small>MEILLEUR TOUR</small><strong>{formatLapTime(snapshot.bestLapTime)}</strong></div><div><small>DERNIER TOUR</small><strong>{formatLapTime(snapshot.lastLapTime)}</strong></div></div>
@@ -290,12 +405,12 @@ export function F1RacingGame() {
     <div className="f1-camera-zoom" aria-label="Réglage du zoom optique"><span>CAMÉRA</span><button onClick={() => setCameraZoom((value) => Math.max(0.75, Number((value - 0.1).toFixed(2))))} disabled={cameraZoom <= 0.75} aria-label="Dézoomer" title="Dézoomer"><ZoomOut/></button><input type="range" min="0.75" max="2" step="0.05" value={cameraZoom} onChange={(event) => setCameraZoom(Number(event.target.value))} aria-label="Zoom optique de 0,75 à 2 fois" aria-valuetext={`${cameraZoom.toFixed(2)}×`}/><output aria-live="polite">{cameraZoom.toFixed(1)}×</output><button onClick={() => setCameraZoom((value) => Math.min(2, Number((value + 0.1).toFixed(2))))} disabled={cameraZoom >= 2} aria-label="Zoomer" title="Zoomer"><ZoomIn/></button></div>
 
     <footer className="f1-bottom-bar">
-      <div className="f1-tire-info"><span className="f1-tire-compound">{snapshot.tire === 'SOFT' ? 'S' : snapshot.tire === 'MEDIUM' ? 'M' : 'H'}</span><div><small>PNEUS · {snapshot.tire}</small><b>USURE {snapshot.tireAge} TOURS</b></div></div>
+      <div className="f1-tire-info"><span className={`f1-tire-compound is-${snapshot.tire.toLowerCase()}`}>{snapshot.tire === 'SOFT' ? 'S' : snapshot.tire === 'MEDIUM' ? 'M' : 'H'}</span><div><small>PNEUS · {snapshot.tire} ({snapshot.tyreLife}%)</small><b>USURE {snapshot.tireAge} {snapshot.tireAge > 1 ? 'TOURS' : 'TOUR'}</b><div className="f1-tyre-life"><i className={`is-${snapshot.tire.toLowerCase()}`} style={{ width: `${snapshot.tyreLife}%` }}/></div></div></div>
       <div className="f1-boost-info"><div className="f1-boost-caption"><span><Zap/> DÉPASSEMENT</span><b>{snapshot.boost}%</b></div><div className="f1-boost-track"><i style={{ width: `${snapshot.boost}%` }}/></div></div>
       <div className="f1-bottom-actions">
-        <button className="f1-icon-action f1-flag-action" onClick={() => toggleStatus('safety-car')} aria-label={snapshot.status === 'safety-car' ? 'Reprendre sous drapeau vert' : 'Déployer la voiture de sécurité'} title="Safety car"><ShieldAlert/></button>
-        <button className="f1-icon-action f1-flag-action" onClick={() => toggleStatus('virtual-safety-car')} aria-label={snapshot.status === 'virtual-safety-car' ? 'Désactiver le VSC' : 'Activer le VSC'} title="Virtual safety car"><Radio/></button>
-        <button className="f1-pit-action" onClick={pitStop} disabled={!snapshot.pitAvailable}><Wrench/><span>{snapshot.pitPhase === 'entry' ? `ENTRÉE · ${snapshot.pitTimer.toFixed(1)} s` : snapshot.pitPhase === 'service' ? `CHANGEMENT · ${snapshot.pitTimer.toFixed(1)} s` : snapshot.pitPhase === 'exit' ? `SORTIE · ${snapshot.pitTimer.toFixed(1)} s` : snapshot.pitAvailable ? 'BOX · PIT STOP' : 'PIT · HORSE LIGNE'}</span></button>
+        <button className={`f1-icon-action f1-flag-action ${snapshot.status === 'safety-car' ? 'is-sc-active' : ''}`} onClick={() => toggleStatus('safety-car')} aria-label={snapshot.status === 'safety-car' ? 'Reprendre sous drapeau vert' : 'Déployer la voiture de sécurité'} title="Safety car"><ShieldAlert/></button>
+        <button className={`f1-icon-action f1-flag-action ${snapshot.status === 'virtual-safety-car' ? 'is-vsc-active' : ''}`} onClick={() => toggleStatus('virtual-safety-car')} aria-label={snapshot.status === 'virtual-safety-car' ? 'Désactiver le VSC' : 'Activer le VSC'} title="Virtual safety car"><Radio/></button>
+        <button className={`f1-pit-action ${snapshot.pitAvailable && snapshot.pitPhase === null ? 'is-ready' : ''}`} onClick={pitStop} disabled={!snapshot.pitAvailable}><Wrench/><span>{snapshot.pitPhase === 'entry' ? `ENTRÉE · ${snapshot.pitTimer.toFixed(1)} s` : snapshot.pitPhase === 'service' ? `CHANGEMENT · ${snapshot.pitTimer.toFixed(1)} s` : snapshot.pitPhase === 'exit' ? `SORTIE · ${snapshot.pitTimer.toFixed(1)} s` : snapshot.pitAvailable ? 'BOX · PIT STOP' : 'PIT · HORS LIGNE'}</span></button>
         {snapshot.running && <button className="f1-icon-action" onClick={pauseRace} aria-label="Mettre en pause"><Pause/></button>}
         <button className="f1-icon-action" onClick={resetRace} aria-label="Recommencer la course"><RotateCcw/></button>
       </div>
@@ -308,7 +423,7 @@ export function F1RacingGame() {
       <div className="f1-pedal-pad"><button className="f1-brake-pad" aria-label="Freiner" onPointerDown={(event) => captureControlPointer(event, 'brake')} onPointerUp={() => pressControl('brake', false)} onPointerCancel={() => pressControl('brake', false)}><ArrowDown/><span>FREIN</span></button><button className="f1-accelerate-pad" aria-label="Accélérer" onPointerDown={(event) => captureControlPointer(event, 'accelerate')} onPointerUp={() => pressControl('accelerate', false)} onPointerCancel={() => pressControl('accelerate', false)}><ArrowUp/><span>GAZ</span></button><button className="f1-boost-pad" aria-label="Activer le boost" onPointerDown={(event) => captureControlPointer(event, 'boost')} onPointerUp={() => pressControl('boost', false)} onPointerCancel={() => pressControl('boost', false)}><Zap/></button></div>
     </div>
 
-    <div className="f1-corner-mark" aria-hidden="true"><span>01</span> / 24</div>
+    <div className="f1-corner-mark" aria-hidden="true"><span>P{String(snapshot.position).padStart(2, '0')}</span> / 22</div>
 
     {showInspector && (
       <DesignPatternsInspector

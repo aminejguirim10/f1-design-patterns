@@ -7,7 +7,8 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { RaceAudio } from '@/lib/race/race-audio'
 import { DrivingInput, RaceSimulation, RaceSnapshot, SimCar } from '@/lib/race/simulation'
-import { RaceEventBus } from '@/lib/race/patterns'
+import { RaceEventBus, RaceStatus } from '@/lib/race/patterns'
+import { TrackDefinition, TrackId, getTrack } from '@/lib/race/track'
 
 // ─── Palette de couleurs de la scène ─────────────────────────────────────────
 const SKY_TOP = '#1a3a5c'
@@ -22,66 +23,164 @@ type RaceSceneProps = {
   audioEnabled: boolean
   onSnapshot: (snapshot: RaceSnapshot) => void
   cameraZoom: number
+  trackId: TrackId
 }
 
-type Point = { x: number; z: number }
+type RaceStateRef = {
+  current: {
+    status: RaceStatus
+    tire: 'SOFT' | 'MEDIUM' | 'HARD'
+    drsActive: boolean
+    isBraking: boolean
+    inSlipstream: boolean
+    speed: number
+  }
+}
 
-const route: Point[] = [
-  { x: 70, z: -78 }, { x: 112, z: -76 }, { x: 132, z: -64 }, { x: 138, z: -42 },
-  { x: 140, z: -18 }, { x: 132, z: 8 }, { x: 124, z: 32 }, { x: 108, z: 52 },
-  { x: 82, z: 64 }, { x: 56, z: 68 }, { x: 32, z: 58 }, { x: 12, z: 42 },
-  { x: -8, z: 34 }, { x: -30, z: 38 }, { x: -48, z: 48 }, { x: -72, z: 42 },
-  { x: -96, z: 28 }, { x: -112, z: 8 }, { x: -128, z: -12 }, { x: -128, z: -36 },
-  { x: -116, z: -58 }, { x: -96, z: -70 }, { x: -74, z: -62 }, { x: -56, z: -48 },
-  { x: -38, z: -58 }, { x: -20, z: -68 }, { x: 4, z: -78 }, { x: 28, z: -82 },
-  { x: 52, z: -82 },
-]
-const trackCurve = new THREE.CatmullRomCurve3(route.map(({ x, z }) => new THREE.Vector3(x, 0, z)), true, 'catmullrom', 0.22)
+let activeTrackId: TrackId = 'monaco'
+let activeTrack: TrackDefinition = getTrack('monaco')
+let trackCurve = new THREE.CatmullRomCurve3(activeTrack.route.map(({ x, z }) => new THREE.Vector3(x, 0, z)), true, 'catmullrom', 0.22)
+
+function setActiveTrack(trackId: TrackId) {
+  if (activeTrackId === trackId) return activeTrack
+  activeTrackId = trackId
+  activeTrack = getTrack(trackId)
+  trackCurve = new THREE.CatmullRomCurve3(
+    activeTrack.route.map(({ x, z }) => new THREE.Vector3(x, 0, z)),
+    true,
+    'catmullrom',
+    0.22,
+  )
+  return activeTrack
+}
 const SIM_TRACK_LENGTH_METERS = 700
 const up = new THREE.Vector3(0, 1, 0)
 
 // ─── Particules de vitesse / effet de poussière ───────────────────────────────
 function SpeedParticles({ carRef }: { carRef: { current: SimCar } }) {
   const mesh = useRef<THREE.Points>(null)
-  const positions = useMemo(() => new Float32Array(80 * 3), [])
-  const sizes = useMemo(() => new Float32Array(80), [])
-  const alphas = useMemo(() => new Float32Array(80), [])
+  const matRef = useRef<THREE.PointsMaterial>(null)
+  const positions = useMemo(() => new Float32Array(64 * 3), [])
   const side = useMemo(() => new THREE.Vector3(), [])
-  const spreadOffsets = useMemo(() => Float32Array.from({ length: 160 }, () => Math.random() - 0.5), [])
+  const spreadOffsets = useMemo(() => Float32Array.from({ length: 128 }, () => Math.random() - 0.5), [])
   const geo = useMemo(() => {
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-    g.setAttribute('size', new THREE.BufferAttribute(sizes, 1))
     return g
-  }, [positions, sizes])
+  }, [positions])
   useEffect(() => () => geo.dispose(), [geo])
   useFrame((state) => {
     if (!mesh.current) return
     const car = carRef.current
     const speed = car.speed ?? 0
-    if (speed < 15) { mesh.current.visible = false; return }
+    if (speed < 55) { mesh.current.visible = false; return }
     mesh.current.visible = true
     const pos = pointAt(car.progress)
     const tan = tangentAt(car.progress)
     side.set(tan.z, 0, -tan.x)
     const t = state.clock.elapsedTime
-    for (let i = 0; i < 80; i++) {
-      const age = ((t * 18 + i * 2.3) % 80) / 80
-      const spread = 1.2
+    const onGrass = Math.abs(car.lane) > 0.56
+    for (let i = 0; i < 64; i++) {
+      const age = ((t * 22 + i * 1.9) % 64) / 64
+      const spread = onGrass ? 2.2 : 1.1
       const laneOffset = car.lane * 3.15
       const ix = i * 3
-      positions[ix] = pos.x - tan.x * age * 7 + side.x * (laneOffset + spreadOffsets[i * 2] * spread)
-      positions[ix + 1] = 0.05 + age * 0.3
-      positions[ix + 2] = pos.z - tan.z * age * 7 + side.z * (laneOffset + spreadOffsets[i * 2 + 1] * spread)
-      sizes[i] = (1 - age) * (speed / 350) * 18
-      alphas[i] = (1 - age) * Math.min(speed / 200, 1)
+      positions[ix] = pos.x - tan.x * (1.8 + age * 8.5) + side.x * (laneOffset + spreadOffsets[i * 2] * spread)
+      positions[ix + 1] = 0.08 + age * (onGrass ? 0.55 : 0.25)
+      positions[ix + 2] = pos.z - tan.z * (1.8 + age * 8.5) + side.z * (laneOffset + spreadOffsets[i * 2 + 1] * spread)
     }
     geo.attributes.position.needsUpdate = true
-    geo.attributes.size.needsUpdate = true
+    if (matRef.current) {
+      matRef.current.color.set(onGrass ? '#a69a74' : '#d8dde2')
+      matRef.current.opacity = Math.min(onGrass ? 0.55 : 0.28, (speed - 55) / 500)
+    }
   })
   return (
     <points ref={mesh} geometry={geo}>
-      <pointsMaterial size={3} sizeAttenuation vertexColors={false} color="#d0c8a0" transparent opacity={0.45} depthWrite={false}/>
+      <pointsMaterial ref={matRef} size={0.55} sizeAttenuation color="#d8dde2" transparent opacity={0.25} depthWrite={false}/>
+    </points>
+  )
+}
+
+// ─── Étincelles de frottement / collision roue-à-roue ─────────────────────────
+type SparkParticle = {
+  x: number; y: number; z: number
+  vx: number; vy: number; vz: number
+  life: number
+}
+
+function ContactSparks() {
+  const maxSparks = 48
+  const mesh = useRef<THREE.Points>(null)
+  const positions = useMemo(() => new Float32Array(maxSparks * 3), [])
+  const sparks = useRef<SparkParticle[]>([])
+  const geo = useMemo(() => {
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    return g
+  }, [positions])
+
+  useEffect(() => {
+    const unsubscribe = RaceEventBus.getInstance().subscribe((event) => {
+      if (event.type !== 'race:crash' || event.contactProgress === undefined) return
+      const pos = pointAt(event.contactProgress)
+      const tan = tangentAt(event.contactProgress)
+      const lane = event.contactLane ?? 0
+      const wx = pos.x + tan.z * lane * 3.15
+      const wz = pos.z - tan.x * lane * 3.15
+      const count = event.contactType === 'scrape' ? 14 : 24
+      for (let i = 0; i < count; i++) {
+        if (sparks.current.length >= maxSparks) sparks.current.shift()
+        const spread = (Math.random() - 0.5) * 7
+        sparks.current.push({
+          x: wx + (Math.random() - 0.5) * 0.4,
+          y: 0.45 + Math.random() * 0.35,
+          z: wz + (Math.random() - 0.5) * 0.4,
+          vx: -tan.x * (6 + Math.random() * 10) + tan.z * spread,
+          vy: 2.2 + Math.random() * 4.5,
+          vz: -tan.z * (6 + Math.random() * 10) - tan.x * spread,
+          life: 0.35 + Math.random() * 0.35,
+        })
+      }
+    })
+    return () => {
+      unsubscribe()
+      geo.dispose()
+    }
+  }, [geo])
+
+  useFrame((_, rawDelta) => {
+    const delta = Math.min(rawDelta, 0.05)
+    const active = sparks.current
+    let write = 0
+    for (let i = 0; i < active.length; i++) {
+      const s = active[i]
+      s.life -= delta
+      if (s.life <= 0) continue
+      s.x += s.vx * delta
+      s.y = Math.max(0.05, s.y + s.vy * delta)
+      s.z += s.vz * delta
+      s.vy -= 14 * delta
+      const ix = write * 3
+      positions[ix] = s.x
+      positions[ix + 1] = s.y
+      positions[ix + 2] = s.z
+      active[write] = s
+      write++
+    }
+    active.length = write
+    for (let i = write; i < maxSparks; i++) {
+      const ix = i * 3
+      positions[ix] = 0
+      positions[ix + 1] = -50
+      positions[ix + 2] = 0
+    }
+    geo.attributes.position.needsUpdate = true
+  })
+
+  return (
+    <points ref={mesh} geometry={geo} frustumCulled={false}>
+      <pointsMaterial size={0.32} sizeAttenuation color="#ffcf54" transparent opacity={0.95} depthWrite={false}/>
     </points>
   )
 }
@@ -90,19 +189,20 @@ function SpeedParticles({ carRef }: { carRef: { current: SimCar } }) {
 function EngineGlow({ carRef }: { carRef: { current: SimCar } }) {
   const light = useRef<THREE.PointLight>(null)
   const side = useMemo(() => new THREE.Vector3(), [])
-  useFrame(() => {
+  useFrame((state) => {
     if (!light.current) return
     const car = carRef.current
     const pos = pointAt(car.progress)
     const tan = tangentAt(car.progress)
     side.set(tan.z, 0, -tan.x).multiplyScalar(car.lane * 3.15)
-    light.current.position.set(pos.x + side.x - tan.x * 1.9, 0.6, pos.z + side.z - tan.z * 1.9)
+    light.current.position.set(pos.x + side.x - tan.x * 2.1, 0.58, pos.z + side.z - tan.z * 2.1)
     const speed = car.speed ?? 0
-    light.current.intensity = car.isPlayer ? 2.4 + Math.sin(Date.now() * 0.012) * 0.3 : 0.9
-    light.current.color.setStyle(car.isPlayer ? '#ff4420' : (car.color || '#ffaa44'))
-    light.current.distance = 4 + speed / 80
+    const intensity = speed > 10 ? 0.5 + (speed / 340) * 1.4 + Math.sin(state.clock.elapsedTime * 35) * 0.15 : 0.15
+    light.current.intensity = intensity
+    light.current.color.setStyle('#ff4420')
+    light.current.distance = 3 + speed / 100
   })
-  return <pointLight ref={light} intensity={1.5} distance={6} decay={2}/>
+  return <pointLight ref={light} intensity={0.4} distance={5} decay={2}/>
 }
 
 // ─── Effet de chaleur animé sur l'asphalte ────────────────────────────────────
@@ -302,12 +402,12 @@ function Track() {
   const rightEdge = useMemo(() => makeRibbon(4.54, 4.74, 0.028), [])
   useEffect(() => () => { road.dispose(); leftCurb.dispose(); rightCurb.dispose(); leftRunoff.dispose(); rightRunoff.dispose(); leftEdge.dispose(); rightEdge.dispose() }, [road, leftCurb, rightCurb, leftRunoff, rightRunoff, leftEdge, rightEdge])
   return <>
-    {/* Route principale avec légère texture métallique humide */}
-    <mesh geometry={road} receiveShadow><meshStandardMaterial color="#2e3337" roughness={0.88} metalness={0.06}/></mesh>
+    {/* Route principale avec texture adaptée au circuit */}
+    <mesh geometry={road} receiveShadow><meshStandardMaterial color={activeTrack.theme.asphalt} roughness={0.88} metalness={0.06}/></mesh>
     <mesh geometry={leftCurb} receiveShadow><meshStandardMaterial vertexColors roughness={0.72}/></mesh>
     <mesh geometry={rightCurb} receiveShadow><meshStandardMaterial vertexColors roughness={0.72}/></mesh>
-    <mesh geometry={leftRunoff} receiveShadow><meshStandardMaterial color="#8a9178" roughness={1}/></mesh>
-    <mesh geometry={rightRunoff} receiveShadow><meshStandardMaterial color="#8a9178" roughness={1}/></mesh>
+    <mesh geometry={leftRunoff} receiveShadow><meshStandardMaterial color={activeTrack.theme.runoff} roughness={1}/></mesh>
+    <mesh geometry={rightRunoff} receiveShadow><meshStandardMaterial color={activeTrack.theme.runoff} roughness={1}/></mesh>
     <mesh geometry={leftEdge}><meshStandardMaterial color="#e2e4da" roughness={0.75}/></mesh>
     <mesh geometry={rightEdge}><meshStandardMaterial color="#e2e4da" roughness={0.75}/></mesh>
     <CenterLine/>
@@ -347,19 +447,59 @@ function SafetyBarrier() {
   return <instancedMesh ref={instances} args={[geometry, material, count]} castShadow receiveShadow/>
 }
 
-function TrackDetails() {
+function TrackDetails({ raceStateRef }: { raceStateRef: RaceStateRef }) {
   const gantry = useMemo(() => {
     const center = pointAt(0)
     const tangent = tangentAt(0)
     return { center, tangent, sideX: tangent.z, sideZ: -tangent.x }
   }, [])
+  const lightMats = useRef<(THREE.MeshStandardMaterial | null)[]>([])
+  const drsLines = useMemo(() => activeTrack.drsZones.map((zone) => {
+    const center = pointAt(zone.start)
+    const tangent = tangentAt(zone.start)
+    return { start: zone.start, center, tangent, angle: Math.atan2(tangent.x, tangent.z) }
+  }), [])
+  useFrame((state) => {
+    const status = raceStateRef.current.status
+    const blink = Math.sin(state.clock.elapsedTime * 8) > 0 ? 1.8 : 0.35
+    lightMats.current.forEach((mat) => {
+      if (!mat) return
+      if (status === 'green') {
+        mat.emissive.set('#22c55e')
+        mat.emissiveIntensity = 1.25
+      } else if (status === 'safety-car' || status === 'virtual-safety-car') {
+        mat.emissive.set('#facc15')
+        mat.emissiveIntensity = blink
+      } else if (status === 'red-flag') {
+        mat.emissive.set('#ef4444')
+        mat.emissiveIntensity = blink
+      } else {
+        mat.emissive.set('#ffffff')
+        mat.emissiveIntensity = 0.8
+      }
+    })
+  })
   return <group>
     <group position={[gantry.center.x, 0, gantry.center.z]} rotation-y={Math.atan2(gantry.tangent.x, gantry.tangent.z)}>
       <mesh position={[0, 4.2, 0]} castShadow><boxGeometry args={[12.8, 0.45, 0.55]}/><meshStandardMaterial color="#171b1d" roughness={0.6} metalness={0.35}/></mesh>
       <mesh position={[-5.8, 2.15, 0]} castShadow><boxGeometry args={[0.38, 4.3, 0.38]}/><meshStandardMaterial color="#d9ddd8" roughness={0.55}/></mesh>
       <mesh position={[5.8, 2.15, 0]} castShadow><boxGeometry args={[0.38, 4.3, 0.38]}/><meshStandardMaterial color="#d9ddd8" roughness={0.55}/></mesh>
-      {[-4.3, -2.15, 0, 2.15, 4.3].map((x) => <mesh key={x} position={[x, 3.9, 0.32]}><boxGeometry args={[1.45, 0.72, 0.12]}/><meshStandardMaterial color="#181b1c" emissive="#d31b1b" emissiveIntensity={0.32}/></mesh>)}
+      {[-4.3, -2.15, 0, 2.15, 4.3].map((x, idx) => <mesh key={x} position={[x, 3.9, 0.32]}><boxGeometry args={[1.45, 0.72, 0.12]}/><meshStandardMaterial ref={(m) => { lightMats.current[idx] = m }} color="#181b1c" emissive="#22c55e" emissiveIntensity={1.2}/></mesh>)}
     </group>
+    {drsLines.map((zone, idx) => <group key={`drs-zone-${idx}`} position={[zone.center.x, 0.025, zone.center.z]} rotation-y={zone.angle}>
+      <mesh rotation-x={-Math.PI / 2} position={[0, 0, 0]}>
+        <planeGeometry args={[9.4, 0.28]}/>
+        <meshStandardMaterial color="#22c55e" emissive="#16a34a" emissiveIntensity={0.45} roughness={0.7}/>
+      </mesh>
+      <mesh position={[5.9, 1.35, 0]} castShadow>
+        <boxGeometry args={[0.16, 2.7, 0.16]}/>
+        <meshStandardMaterial color="#1f2428" metalness={0.5} roughness={0.4}/>
+      </mesh>
+      <mesh position={[5.9, 2.25, 0.12]}>
+        <boxGeometry args={[1.45, 0.62, 0.08]}/>
+        <meshStandardMaterial color="#0b1f12" emissive="#22c55e" emissiveIntensity={0.65}/>
+      </mesh>
+    </group>)}
   </group>
 }
 
@@ -602,7 +742,7 @@ function CircuitObjects() {
       const radiusZ = 122 + (index % 5) * 8
       return <group key={`tree-${index}`} position={[Math.cos(angle) * radiusX, 0, Math.sin(angle) * radiusZ]}>
         <mesh position={[0, 2.1, 0]} castShadow><cylinderGeometry args={[0.16, 0.28, 4.2, 7]}/><meshStandardMaterial color="#4b3d2d" roughness={1}/></mesh>
-        <mesh position={[0, 5.1, 0]} castShadow><coneGeometry args={[2.2, 6, 8]}/><meshStandardMaterial color={index % 3 === 0 ? '#315a3d' : index % 3 === 1 ? '#456d43' : '#58774b'} roughness={0.96}/></mesh>
+        <mesh position={[0, 5.1, 0]} castShadow><coneGeometry args={[2.2, 6, 8]}/><meshStandardMaterial color={activeTrack.theme.treeColors[index % activeTrack.theme.treeColors.length]} roughness={0.96}/></mesh>
       </group>
     })}
   </group>
@@ -612,7 +752,7 @@ function Grandstands() {
   return null
 }
 
-function City() {
+function City({ raceStateRef }: { raceStateRef: RaceStateRef }) {
   const buildings = useMemo(() => Array.from({ length: 52 }, (_, index) => {
     const angle = index / 52 * Math.PI * 2
     const radiusX = 210 + (index % 5) * 14
@@ -623,8 +763,8 @@ function City() {
       width: 7 + (index * 13) % 13,
       depth: 8 + (index * 7) % 11,
       height: 10 + (index * 17) % 32,
-      // Palette de couleurs urbaines modernes
-      color: ['#b8b2a8', '#cfc6b4', '#a0acae', '#c9c4b8', '#8fa5a9', '#d4c9b4', '#aab0a0'][index % 7],
+      // Palette de couleurs urbaines adaptée au Grand Prix
+      color: activeTrack.theme.buildingColors[index % activeTrack.theme.buildingColors.length],
       // Couleur de toit distincte
       roofColor: ['#5a5450', '#706a60', '#484e50', '#625e55'][index % 4],
       angle: Math.sin(index * 5.3) * 0.42,
@@ -705,16 +845,16 @@ function City() {
   }, [windowGeometry, windowMaterial])
 
   return <group>
-    {/* ── Sol principal (asphalte/herbe) ── */}
+    {/* ── Sol principal ── */}
     <mesh rotation-x={-Math.PI / 2} position={[0, -0.65, 0]} receiveShadow>
       <planeGeometry args={[800, 600]}/>
-      <meshStandardMaterial color="#5a6e54" roughness={1}/>
+      <meshStandardMaterial color={activeTrack.theme.ground} roughness={1}/>
     </mesh>
 
-    {/* ── Zone d'herbe intérieure du circuit ── */}
+    {/* ── Zone intérieure du circuit ── */}
     <mesh rotation-x={-Math.PI / 2} position={[0, -0.1, 0]} receiveShadow>
       <planeGeometry args={[220, 160]}/>
-      <meshStandardMaterial color="#4e6447" roughness={1}/>
+      <meshStandardMaterial color={activeTrack.theme.infield} roughness={1}/>
     </mesh>
 
     {/* ── Bâtiments de la ville ── */}
@@ -751,15 +891,16 @@ function City() {
     <Grandstands/>
     <Track/>
     <SafetyBarrier/>
-    <TrackDetails/>
+    <TrackDetails raceStateRef={raceStateRef}/>
     <CircuitObjects/>
     <TeamFanFlags/>
   </group>
 }
 
-function FormulaCar({ carRef, playerCarRef, isPlayer }: {
+function FormulaCar({ carRef, playerCarRef, raceStateRef, isPlayer }: {
   carRef: { current: SimCar }
   playerCarRef: { current: SimCar }
+  raceStateRef: RaceStateRef
   isPlayer: boolean
 }) {
   const group = useRef<THREE.Group>(null)
@@ -769,6 +910,10 @@ function FormulaCar({ carRef, playerCarRef, isPlayer }: {
   const detailedWheels = useRef<(THREE.Mesh | null)[]>([])
   const wheelHubs = useRef<(THREE.Group | null)[]>([])
   const detailedWheelHubs = useRef<(THREE.Group | null)[]>([])
+  const drsFlap = useRef<THREE.Mesh>(null)
+  const brakeLightMat = useRef<THREE.MeshStandardMaterial>(null)
+  const discMats = useRef<(THREE.MeshStandardMaterial | null)[]>([])
+  const tireRingMats = useRef<(THREE.MeshStandardMaterial | null)[]>([])
   const exhaustL = useRef<THREE.PointLight>(null)
   const exhaustR = useRef<THREE.PointLight>(null)
   const accent = useMemo(() => new THREE.Color(carRef.current.color), [carRef])
@@ -777,7 +922,7 @@ function FormulaCar({ carRef, playerCarRef, isPlayer }: {
   const glassMat = useMemo(() => new THREE.MeshPhysicalMaterial({ color: '#1a2f42', roughness: 0, metalness: 0.1, transparent: true, opacity: 0.72, transmission: 0.4 }), [])
   const offset = useMemo(() => new THREE.Vector3(), [])
   useEffect(() => () => { rim.dispose(); carbonMat.dispose(); glassMat.dispose() }, [rim, carbonMat, glassMat])
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     if (!group.current) return
     const car = carRef.current
     const position = pointAt(car.progress)
@@ -786,7 +931,7 @@ function FormulaCar({ carRef, playerCarRef, isPlayer }: {
     group.current.position.set(position.x + offset.x, 0, position.z + offset.z)
     const driftAngle = Math.atan2(car.lateralVelocity * 3.15, Math.max(car.speed / 3.6, 4))
     group.current.rotation.y = Math.atan2(tangent.x, tangent.z) + driftAngle
-    group.current.rotation.z = -car.steeringAngle * Math.min(car.speed / 100, 1) * 0.16
+    group.current.rotation.z = -car.steeringAngle * Math.min(car.speed / 100, 1) * 0.14
     const progressGap = car.progress - playerCarRef.current.progress
     const wrappedGap = progressGap - Math.round(progressGap)
     const showDetailedModel = isPlayer || Math.abs(wrappedGap) * SIM_TRACK_LENGTH_METERS <= 112
@@ -801,11 +946,35 @@ function FormulaCar({ carRef, playerCarRef, isPlayer }: {
     detailedWheelHubs.current.forEach((hub, index) => {
       if (hub) hub.rotation.y = index < 2 ? car.steeringAngle : 0
     })
-    // Lumière d'échappement pulsante (joueur uniquement pour la performance GPU)
-    if (isPlayer && exhaustL.current && exhaustR.current) {
-      const flicker = 0.8 + Math.sin(Date.now() * 0.025) * 0.2
-      exhaustL.current.intensity = 0.9 + flicker
-      exhaustR.current.intensity = 0.9 + flicker
+    if (isPlayer) {
+      const rs = raceStateRef.current
+      // DRS rear flap visually tilts open inside active DRS zone
+      if (drsFlap.current) {
+        const targetRot = rs.drsActive ? -0.78 : 0
+        drsFlap.current.rotation.x += (targetRot - drsFlap.current.rotation.x) * (1 - Math.exp(-14 * delta))
+      }
+      // Pirelli compound sidewall color on player tyres
+      const compoundHex = rs.tire === 'SOFT' ? '#ef4444' : rs.tire === 'MEDIUM' ? '#facc15' : '#e5e7eb'
+      tireRingMats.current.forEach((mat) => {
+        if (mat) mat.color.set(compoundHex)
+      })
+      // Rear brake/rain light reflects braking and caution states
+      if (brakeLightMat.current) {
+        const caution = rs.status === 'safety-car' || rs.status === 'virtual-safety-car'
+        const flash = Math.sin(state.clock.elapsedTime * 16) > 0
+        brakeLightMat.current.emissiveIntensity = rs.isBraking ? 3.2 : caution ? (flash ? 2.4 : 0.25) : 0.35
+      }
+      // Brake discs glow hotter under heavy braking at high speed
+      const glowTarget = rs.isBraking ? Math.min(2.6, car.speed / 110) : 0.05
+      discMats.current.forEach((mat) => {
+        if (mat) mat.emissiveIntensity += (glowTarget - mat.emissiveIntensity) * (1 - Math.exp(-10 * delta))
+      })
+      // Exhaust glow scales with speed
+      if (exhaustL.current && exhaustR.current) {
+        const active = car.speed > 18 ? (car.speed / 340) * 1.1 + Math.sin(state.clock.elapsedTime * 42) * 0.2 : 0.08
+        exhaustL.current.intensity = active
+        exhaustR.current.intensity = active
+      }
     }
   })
   const wheelPositions = [[-1, 0.52, 1.55], [1, 0.52, 1.55], [-1, 0.52, -1.44], [1, 0.52, -1.44]] as const
@@ -900,16 +1069,16 @@ function FormulaCar({ carRef, playerCarRef, isPlayer }: {
       <boxGeometry args={[1.9, 0.12, 0.08]}/>
       <primitive object={carbonMat} attach="material"/>
     </mesh>
-    {/* DRS flap */}
-    <mesh position={[0, 1.09, -2.14]}>
-      <boxGeometry args={[1.72, 0.07, 0.14]}/>
+    {/* DRS flap (s'ouvre visuellement en zone DRS) */}
+    <mesh ref={drsFlap} position={[0, 1.09, -2.14]}>
+      <boxGeometry args={[1.72, 0.07, 0.18]}/>
       <primitive object={carbonMat} attach="material"/>
     </mesh>
 
     {/* ── Lumière de freinage + feu arrière ── */}
     <mesh position={[0, 0.57, -1.84]}>
       <boxGeometry args={[0.44, 0.08, 0.08]}/>
-      <meshStandardMaterial color="#cc1a1a" emissive="#ff0000" emissiveIntensity={1.4}/>
+      <meshStandardMaterial ref={brakeLightMat} color="#cc1a1a" emissive="#ff0000" emissiveIntensity={0.35}/>
     </mesh>
     {/* Feux LED arrière */}
     <mesh position={[0, 0.48, -1.92]}>
@@ -963,10 +1132,15 @@ function FormulaCar({ carRef, playerCarRef, isPlayer }: {
         <primitive object={rimGeometry} attach="geometry"/>
         <primitive object={rim} attach="material"/>
       </mesh>
-      {/* Disques de frein lumineux */}
+      {/* Disques de frein lumineux (chauffent au freinage) */}
       <mesh position={[position[0] * 0.05, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
         <cylinderGeometry args={[0.26, 0.26, 0.05, 20]}/>
-        <meshStandardMaterial color="#922b1a" emissive="#ff3300" emissiveIntensity={0.3}/>
+        <meshStandardMaterial ref={(m) => { discMats.current[index] = m }} color="#4a2b24" emissive="#ff4400" emissiveIntensity={0.05}/>
+      </mesh>
+      {/* Anneau Pirelli coloré selon la gomme (Rouge/Jaune/Blanc) */}
+      <mesh position={[position[0] * 0.18, 0, 0]} rotation={[0, Math.PI / 2, 0]}>
+        <torusGeometry args={[0.37, 0.025, 8, 24]}/>
+        <meshStandardMaterial ref={(m) => { tireRingMats.current[index] = m }} color="#ef4444" roughness={0.5}/>
       </mesh>
     </group>)}
 
@@ -979,25 +1153,42 @@ function FormulaCar({ carRef, playerCarRef, isPlayer }: {
   </group>
 }
 
-function RaceWorld({ simulation, input, audio, audioEnabled, onSnapshot, cameraZoom }: RaceSceneProps) {
+function RaceWorld({ simulation, input, audio, audioEnabled, onSnapshot, cameraZoom, trackId }: RaceSceneProps) {
+  const track = useMemo(() => setActiveTrack(trackId), [trackId])
   const { camera } = useThree()
   const lastSnapshot = useRef(0)
   const previousGear = useRef(0)
   const cameraShake = useRef(0)
+  const cameraInitialized = useRef(false)
+  useEffect(() => {
+    cameraInitialized.current = false
+  }, [trackId])
   const desiredCamera = useMemo(() => new THREE.Vector3(), [])
-  const lookAt = useMemo(() => new THREE.Vector3(), [])
+  const desiredLookAt = useMemo(() => new THREE.Vector3(), [])
+  const smoothedLookAt = useMemo(() => new THREE.Vector3(), [])
   const carRefs = useMemo(() => {
     const refs = new Map<string, { current: SimCar }>()
     simulation.getCars().forEach((car) => refs.set(car.id, { current: car }))
     return refs
   }, [simulation])
+  const raceStateRef = useRef({
+    status: 'green' as RaceStatus,
+    tire: 'SOFT' as 'SOFT' | 'MEDIUM' | 'HARD',
+    drsActive: false,
+    isBraking: false,
+    inSlipstream: false,
+    speed: 0,
+  })
 
   useEffect(() => {
     const unsubscribe = RaceEventBus.getInstance().subscribe((event) => {
       if (event.type === 'race:crash') {
-        cameraShake.current = 0.45 * (event.intensity ?? 0.6)
+        const intensity = event.intensity ?? 0.5
+        const isScrape = event.contactType === 'scrape'
+        cameraShake.current = Math.max(cameraShake.current, (isScrape ? 0.16 : 0.42) * intensity)
         if (audioEnabled) {
-          audio.playImpact(event.intensity ?? 0.6)
+          if (isScrape) audio.playScrape(intensity)
+          else audio.playImpact(intensity)
         }
       }
     })
@@ -1006,6 +1197,12 @@ function RaceWorld({ simulation, input, audio, audioEnabled, onSnapshot, cameraZ
   useFrame((state, rawDelta) => {
     const delta = Math.min(rawDelta, 0.05)
     const snapshot = simulation.advance(delta, input.current)
+    raceStateRef.current.status = snapshot.status
+    raceStateRef.current.tire = snapshot.tire
+    raceStateRef.current.drsActive = snapshot.drsActive
+    raceStateRef.current.isBraking = snapshot.isBraking
+    raceStateRef.current.inSlipstream = snapshot.inSlipstream
+    raceStateRef.current.speed = snapshot.speed
     snapshot.cars.forEach((car) => {
       const ref = carRefs.get(car.id)
       if (ref) ref.current = car
@@ -1014,26 +1211,56 @@ function RaceWorld({ simulation, input, audio, audioEnabled, onSnapshot, cameraZ
     if (player) {
       const position = pointAt(player.progress)
       const tangent = tangentAt(player.progress)
-      const followDistance = 9.2
-      desiredCamera.set(position.x - tangent.x * followDistance + tangent.z * player.lane * 3.15, 4.35, position.z - tangent.z * followDistance - tangent.x * player.lane * 3.15)
-      camera.position.lerp(desiredCamera, 1 - Math.exp(-3.2 * delta))
-      lookAt.set(position.x + tangent.x * 12, 1.1, position.z + tangent.z * 12)
-      camera.lookAt(lookAt)
+      const laneOffsetX = tangent.z * player.lane * 3.15
+      const laneOffsetZ = -tangent.x * player.lane * 3.15
+      const speedRatio = Math.min(snapshot.speed / 340, 1)
+      const followDistance = 8.4 + speedRatio * 0.7
+      const cameraHeight = 3.6 - speedRatio * 0.18
+      desiredCamera.set(
+        position.x + laneOffsetX - tangent.x * followDistance,
+        cameraHeight,
+        position.z + laneOffsetZ - tangent.z * followDistance,
+      )
+      // Look along the actual track curve ahead while following the car's lane
+      const ahead = pointAt(player.progress + 0.022)
+      const aheadTangent = tangentAt(player.progress + 0.022)
+      const aheadLaneX = aheadTangent.z * player.lane * 3.15 * 0.7
+      const aheadLaneZ = -aheadTangent.x * player.lane * 3.15 * 0.7
+      desiredLookAt.set(
+        ahead.x + aheadLaneX,
+        1.15,
+        ahead.z + aheadLaneZ,
+      )
+      if (!cameraInitialized.current) {
+        camera.position.copy(desiredCamera)
+        smoothedLookAt.copy(desiredLookAt)
+        cameraInitialized.current = true
+      } else {
+        camera.position.lerp(desiredCamera, 1 - Math.exp(-8.5 * delta))
+        smoothedLookAt.lerp(desiredLookAt, 1 - Math.exp(-10 * delta))
+      }
       if (cameraShake.current > 0.002) {
         camera.position.x += (Math.random() - 0.5) * cameraShake.current
-        camera.position.y += (Math.random() - 0.5) * cameraShake.current * 0.7
+        camera.position.y += (Math.random() - 0.5) * cameraShake.current * 0.6
         cameraShake.current *= 0.86
       }
-      if (camera instanceof THREE.PerspectiveCamera && Math.abs(cameraZoom - camera.zoom) > 0.001) {
-        camera.zoom += (cameraZoom - camera.zoom) * (1 - Math.exp(-3.8 * delta))
-        camera.updateProjectionMatrix()
+      camera.lookAt(smoothedLookAt)
+      if (camera instanceof THREE.PerspectiveCamera) {
+        const targetFov = 58 + speedRatio * 5 + (snapshot.drsActive ? 1.5 : 0)
+        const fovDelta = Math.abs(targetFov - camera.fov)
+        const zoomDelta = Math.abs(cameraZoom - camera.zoom)
+        if (fovDelta > 0.05 || zoomDelta > 0.001) {
+          camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4.0 * delta))
+          camera.zoom += (cameraZoom - camera.zoom) * (1 - Math.exp(-5.0 * delta))
+          camera.updateProjectionMatrix()
+        }
       }
     }
     if (audioEnabled) {
-      const gear = snapshot.speed < 20 ? 0 : Math.min(8, Math.floor(snapshot.speed / 43) + 1)
+      const gear = snapshot.gear
       if (gear > 0 && previousGear.current > 0 && gear !== previousGear.current) audio.playShift()
       previousGear.current = gear
-      audio.setEngineSpeed(snapshot.speed, snapshot.running)
+      audio.setEngineSpeed(snapshot.speed, snapshot.running, snapshot.rpm)
       audio.setSkid(player && Math.abs(player.lane) > 0.58 ? 0.8 : 0)
     }
     if (state.clock.elapsedTime - lastSnapshot.current > 0.08) {
@@ -1049,18 +1276,18 @@ function RaceWorld({ simulation, input, audio, audioEnabled, onSnapshot, cameraZ
   }, [carRefs])
 
   return <>
-    {/* ── Ciel coucher de soleil ── */}
-    <color attach="background" args={['#4a7295']}/>
-    <fog attach="fog" args={['#5d8dab', 160, 400]}/>
+    {/* ── Ciel & atmosphère du Grand Prix ── */}
+    <color attach="background" args={[track.theme.sky]}/>
+    <fog attach="fog" args={[track.theme.fog, track.theme.fogNear, track.theme.fogFar]}/>
 
-    {/* ── Éclairage ambiant chaud (heure dorée) ── */}
-    <hemisphereLight args={['#c8ddf5', '#5a6b3a', 1.4]}/>
+    {/* ── Éclairage ambiant ── */}
+    <hemisphereLight args={[track.theme.hemiSky, track.theme.hemiGround, track.theme.hemiIntensity]}/>
 
-    {/* ── Lumière du soleil (long rays avec ombre optimisée 2048) ── */}
+    {/* ── Lumière du soleil ── */}
     <directionalLight
       position={[-90, 72, -110]}
-      intensity={4.5}
-      color="#ffe8b0"
+      intensity={track.theme.sunIntensity}
+      color={track.theme.sunColor}
       castShadow
       shadow-mapSize-width={2048}
       shadow-mapSize-height={2048}
@@ -1071,11 +1298,11 @@ function RaceWorld({ simulation, input, audio, audioEnabled, onSnapshot, cameraZ
       shadow-bias={-0.0005}
     />
 
-    {/* ── Lumière de remplissage (ciel bleu) ── */}
-    <directionalLight position={[80, 60, 90]} intensity={1.2} color="#a0c8e8"/>
+    {/* ── Lumière de remplissage ── */}
+    <directionalLight position={[80, 60, 90]} intensity={1.2} color={track.theme.fillColor}/>
 
-    {/* ── Lumière de sol chaude ── */}
-    <ambientLight intensity={0.55} color="#f0d898"/>
+    {/* ── Lumière de sol ── */}
+    <ambientLight intensity={track.theme.ambientIntensity} color={track.theme.ambientColor}/>
 
     {/* ── Effets spéciaux visuels ── */}
     <SunFlare/>
@@ -1088,11 +1315,14 @@ function RaceWorld({ simulation, input, audio, audioEnabled, onSnapshot, cameraZ
     {/* ── Particules de vitesse pour le joueur ── */}
     {playerCarRef && <SpeedParticles carRef={playerCarRef}/>}
 
-    {/* ── Ville et circuit ── */}
-    <City/>
+    {/* ── Étincelles de frottement / collision ── */}
+    <ContactSparks/>
+
+    {/* ── Ville et circuit (reconstruit proprement au changement de GP) ── */}
+    <City key={track.id} raceStateRef={raceStateRef}/>
 
     {/* ── Voitures ── */}
-    {playerCarRef && [...carRefs.entries()].map(([id, carRef]) => <FormulaCar key={id} carRef={carRef} playerCarRef={playerCarRef} isPlayer={carRef.current.isPlayer}/>)}
+    {playerCarRef && [...carRefs.entries()].map(([id, carRef]) => <FormulaCar key={id} carRef={carRef} playerCarRef={playerCarRef} raceStateRef={raceStateRef} isPlayer={carRef.current.isPlayer}/>)}
   </>
 }
 
@@ -1320,7 +1550,8 @@ function drawRaceFallback(context: CanvasRenderingContext2D, width: number, heig
   context.fillRect(0, horizon - 45, width, 135)
 }
 
-function RaceSceneFallback({ simulation, input, audio, audioEnabled, onSnapshot, cameraZoom }: RaceSceneProps) {
+function RaceSceneFallback({ simulation, input, audio, audioEnabled, onSnapshot, cameraZoom, trackId }: RaceSceneProps) {
+  setActiveTrack(trackId)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const canvas = canvasRef.current
@@ -1348,7 +1579,7 @@ function RaceSceneFallback({ simulation, input, audio, audioEnabled, onSnapshot,
         const gear = snapshot.speed < 20 ? 0 : Math.min(8, Math.floor(snapshot.speed / 43) + 1)
         if (gear > 0 && previousGear > 0 && gear !== previousGear) audio.playShift()
         previousGear = gear
-        audio.setEngineSpeed(snapshot.speed, snapshot.running)
+        audio.setEngineSpeed(snapshot.speed, snapshot.running, snapshot.rpm)
         const player = snapshot.cars.find((car) => car.isPlayer)
         audio.setSkid(player && Math.abs(player.lane) > 0.58 ? 0.8 : 0)
       }

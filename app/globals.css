@@ -3470,22 +3470,19 @@ button {
   }
 }
 
-/* ── Speed lines overlay (animé lors des courses) ── */
+/* ── Speed lines overlay: removed horizontal stripes bug ── */
 .f1-page.is-racing::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  background: repeating-linear-gradient(
-    90deg,
-    transparent 0,
-    transparent 97%,
-    rgba(255, 255, 255, 0.025) 97%,
-    rgba(255, 255, 255, 0.025) 100%
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    transparent 52%,
+    rgba(225, 6, 0, 0.08) 100%
   );
-  animation: f1-speedline 0.6s linear infinite;
-  opacity: 0.4;
+  opacity: 0.7;
 }
 /* ── Vignette de vitesse ── */
 .f1-page.is-racing .f1-scene-shade {
@@ -3506,14 +3503,206 @@ button {
     );
 }
 
-/* ── Telemetry: vitesse avec effet néon quand > 300km/h ── */
+/* ── Telemetry: crisp high-speed glow without jittery shake ── */
 .f1-speed-readout.is-fast > strong {
   color: #ff6050;
-  text-shadow: 0 0 20px #f1080888;
-  animation: f1-shake 0.08s ease-in-out infinite;
+  text-shadow: 0 0 18px #f1080888;
 }
 .f1-speed-bar.is-fast i {
   animation: f1-rpm-flash 0.4s ease-in-out infinite;
+}
+
+/* ── F1 Steering Wheel RPM Shift LEDs ── */
+.f1-rpm-leds {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.f1-rpm-leds i {
+  height: 5px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: background 0.06s, box-shadow 0.06s;
+}
+.f1-rpm-leds i.is-on.is-green {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+}
+.f1-rpm-leds i.is-on.is-red {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.8);
+}
+.f1-rpm-leds i.is-on.is-blue {
+  background: #a855f7;
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.9);
+}
+
+/* ── Live DRS & Slipstream Telemetry Badges ── */
+.f1-live-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.f1-chip-badge {
+  padding: 3px 7px;
+  border-radius: 2px;
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #8b9491;
+  background: rgba(255, 255, 255, 0.04);
+}
+.f1-chip-badge.is-drs-ready {
+  color: #facc15;
+  border-color: rgba(250, 204, 21, 0.5);
+  background: rgba(250, 204, 21, 0.1);
+}
+.f1-chip-badge.is-drs-on {
+  color: #22c55e;
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.18);
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.35);
+}
+.f1-chip-badge.is-slip {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+/* ── Live SVG Track Minimap ── */
+.f1-minimap {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.f1-minimap svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* ── Pirelli Compound Colors & Tyre Life Bar ── */
+.f1-tire-compound.is-soft {
+  border-color: #ef4444;
+  color: #f87171;
+}
+.f1-tire-compound.is-medium {
+  border-color: #facc15;
+  color: #fde047;
+}
+.f1-tire-compound.is-hard {
+  border-color: #e5e7eb;
+  color: #f9fafb;
+}
+.f1-tyre-life {
+  margin-top: 4px;
+  height: 3px;
+  width: 96px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.f1-tyre-life i {
+  display: block;
+  height: 100%;
+  transition: width 0.2s linear;
+}
+.f1-tyre-life i.is-soft {
+  background: #ef4444;
+}
+.f1-tyre-life i.is-medium {
+  background: #facc15;
+}
+.f1-tyre-life i.is-hard {
+  background: #e5e7eb;
+}
+
+/* ── Active Safety Car / VSC / Pit Ready Buttons ── */
+.f1-flag-action.is-sc-active,
+.f1-flag-action.is-vsc-active {
+  color: #0b0d10;
+  background: #facc15;
+  border-color: #facc15;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.55);
+}
+.f1-pit-action.is-ready {
+  animation: f1-glow-red 1.3s ease-in-out infinite;
+  border-color: #ff6b63;
+}
+
+/* ── Grand Prix Selector (4 Circuits) ── */
+.f1-gp-selector {
+  margin: 10px 0 12px;
+}
+.f1-gp-selector-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #9ba3a0;
+}
+.f1-gp-selector-heading small {
+  color: #f1f2ec;
+  font-family: ui-monospace, monospace;
+  font-size: 9px;
+}
+.f1-gp-options {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.f1-gp-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+  background: rgba(11, 16, 22, 0.7);
+  color: #cfd5d3;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.f1-gp-option b {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.f1-gp-option small {
+  font-size: 7px;
+  letter-spacing: 0.08em;
+  color: #828b89;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.f1-gp-option:hover {
+  border-color: rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.f1-gp-option.is-selected {
+  border-color: #e10600;
+  background: rgba(225, 6, 0, 0.2);
+  color: #fff;
+  box-shadow: inset 0 -2px 0 #e10600;
+}
+.f1-gp-option.is-selected small {
+  color: #ffb3ae;
+}
+@media (max-width: 640px) {
+  .f1-gp-options {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 /* ── Leaderboard row animation quand on dépasse ── */

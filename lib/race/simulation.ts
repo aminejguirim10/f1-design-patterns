@@ -28,6 +28,8 @@ import {
   TelemetryData,
 } from '@/lib/race/patterns'
 
+import { CornerApex, TrackId, computeGearAndRpm, getTrack, isInDrsZone } from '@/lib/race/track'
+
 export type DrivingInput = { accelerate: boolean; brake: boolean; left: boolean; right: boolean; boost: boolean }
 export type RaceSession = 'practice' | 'qualifying' | 'race'
 export type PaceMode = 'attack' | 'balanced' | 'conserve'
@@ -103,6 +105,7 @@ export type RaceSnapshot = {
   lap: number
   totalLaps: number
   session: RaceSession
+  trackId: TrackId
   position: number
   overtakes: number
   playerGap: string
@@ -115,8 +118,15 @@ export type RaceSnapshot = {
   status: RaceStatus
   tire: Tyre
   tireAge: number
+  tyreLife: number
   pitTimer: number
   aeroDamageRemaining: number
+  inDrsZone: boolean
+  drsActive: boolean
+  inSlipstream: boolean
+  isBraking: boolean
+  gear: number
+  rpm: number
   engine: string
   garage: string
   pace: string
@@ -140,6 +150,9 @@ const cornerApexes = [
   { progress: 0.94, speedRatio: 0.69 },
 ]
 const TRACK_LENGTH_METERS = 700
+// Scales how fast cars travel along the visual spline so laps and overtakes
+// stay readable to the eye while keeping the F1 speedometer and collision boxes realistic.
+const VISUAL_SPEED_SCALE = 0.62
 const LANE_METERS = 3.15
 const CAR_LENGTH_METERS = 5.5
 const CAR_WIDTH_METERS = 1.9
@@ -157,12 +170,12 @@ function signedLapGap(fromProgress: number, toProgress: number) {
 function clampLane(lane: number) {
   return Math.max(-0.68, Math.min(0.68, lane))
 }
-function cornerSpeedLimit(progress: number, maxSpeed: number) {
+function cornerSpeedLimit(progress: number, maxSpeed: number, corners: CornerApex[]) {
   const lapPosition = ((progress % 1) + 1) % 1
-  const brakingDeceleration = 40
+  const brakingDeceleration = 26
   let safeSpeed = maxSpeed
 
-  for (const apex of cornerApexes) {
+  for (const apex of corners) {
     let distanceToApex = apex.progress - lapPosition
     if (distanceToApex <= 0) distanceToApex += 1
     const distanceMeters = distanceToApex * TRACK_LENGTH_METERS
@@ -228,7 +241,12 @@ export class RaceSimulation {
   private running = false
   private finished = false
   private tire: Tyre = 'SOFT'
+  private selectedStartingTire: Tyre = 'SOFT'
   private tireAge = 0
+  private inDrsZone = false
+  private drsActive = false
+  private inSlipstream = false
+  private isBraking = false
   private pitTimer = 0
   private pitPhase: 'entry' | 'service' | 'exit' | null = null
   private nextPitTire: Tyre = 'MEDIUM'
@@ -238,6 +256,7 @@ export class RaceSimulation {
   private totalLaps = 1
   private raceLaps = 3
   private selectedDriverId = '1'
+  private selectedTrackId: TrackId = 'monaco'
   private session: RaceSession = 'practice'
   private qualifyingGridOrder: string[] | null = null
   private overtakes = 0
@@ -287,7 +306,7 @@ export class RaceSimulation {
       this.qualifyingGridOrder ??= this.getClassificationOrder()
     }
     this.session = nextSession
-    this.totalLaps = nextSession === 'race' ? 3 : 1
+    this.totalLaps = nextSession === 'race' ? this.raceLaps : 1
     this.reset()
     return true
   }
@@ -315,9 +334,21 @@ export class RaceSimulation {
 
   public setStartingTire(tire: Tyre) {
     if (this.running || this.finished || this.raceTime > 0) return false
+    this.selectedStartingTire = tire
     this.tire = tire
     this.tireAge = 0
     return true
+  }
+
+  public setTrack(trackId: TrackId) {
+    if (this.running || this.finished || this.raceTime > 0) return false
+    this.selectedTrackId = trackId
+    this.reset()
+    return true
+  }
+
+  public getTrackId(): TrackId {
+    return this.selectedTrackId
   }
 
   public setPaceMode(mode: PaceMode) {
@@ -388,8 +419,12 @@ export class RaceSimulation {
     this.boost = 100
     this.running = false
     this.finished = false
-    this.tire = 'SOFT'
+    this.tire = this.selectedStartingTire
     this.tireAge = 0
+    this.inDrsZone = false
+    this.drsActive = false
+    this.inSlipstream = false
+    this.isBraking = false
     this.pitTimer = 0
     this.pitPhase = null
     this.safetyCarTimer = 0
@@ -538,11 +573,16 @@ export class RaceSimulation {
     }
 
     // Décorateur DRS si autorisé par l'État de course et zone DRS (ligne droite)
+    const activeTrack = getTrack(this.selectedTrackId)
     const lapPosition = ((player.progress % 1) + 1) % 1
-    const inDrsZone = (lapPosition > 0.2 && lapPosition < 0.27) || (lapPosition > 0.69 && lapPosition < 0.78)
-    if (raceDirector.isDRSAllowed() && inDrsZone) {
+    const inDrsZone = isInDrsZone(lapPosition, this.selectedTrackId)
+    const drsActive = raceDirector.isDRSAllowed() && inDrsZone
+    if (drsActive) {
       decorated = new DRSDecorator(decorated)
     }
+    this.inDrsZone = inDrsZone
+    this.drsActive = drsActive
+    this.isBraking = input.brake && this.speed > 5
 
     // Décorateur Boost ERS si activation joueur
     if (input.boost && this.boost > 0 && raceDirector.isDRSAllowed()) {
@@ -570,25 +610,26 @@ export class RaceSimulation {
       if (car.isPlayer || car.retired) continue
       let gap = car.progress - player.progress
       gap -= Math.round(gap)
-      if (raceDirector.status === 'green' && gap > 0.003 && gap < 0.024 && Math.abs(car.lane - player.lane) < 0.32) {
+      if (raceDirector.status === 'green' && gap > 0.004 && gap < 0.032 && Math.abs(car.lane - player.lane) < 0.38) {
         inSlipstream = true
         break
       }
     }
     const slipstreamBonus = raceDirector.status === 'green' && inSlipstream ? 22 : 0
+    this.inSlipstream = raceDirector.status === 'green' && inSlipstream
     const playerTopSpeed = Math.min(effectiveTopSpeed + slipstreamBonus, stateMaxSpeed + 30)
-    const playerCornerSpeed = cornerSpeedLimit(player.progress, playerTopSpeed)
+    const playerCornerSpeed = cornerSpeedLimit(player.progress, playerTopSpeed, activeTrack.corners)
 
     const target = this.pitTimer > 0 ? 0 : input.brake ? 0 : input.accelerate ? playerCornerSpeed : this.speed
-    const acceleration = input.brake ? 180 : this.speed > target ? 150 : input.accelerate ? (112 + (inSlipstream ? 35 : 0)) * strategyMultiplier : 0
+    const acceleration = input.brake ? 135 : this.speed > target ? 105 : input.accelerate ? (52 + (inSlipstream ? 18 : 0)) * strategyMultiplier : 0
     this.speed += Math.sign(target - this.speed) * Math.min(Math.abs(target - this.speed), acceleration * delta)
 
     if (input.boost && input.accelerate && this.boost > 0 && raceDirector.status === 'green' && this.pitTimer === 0) {
       const boostSpeedLimit = stateMaxSpeed + 30
-      this.speed = Math.min(cornerSpeedLimit(player.progress, boostSpeedLimit), this.speed + 75 * delta)
-      this.boost = Math.max(0, this.boost - 24 * delta)
+      this.speed = Math.min(cornerSpeedLimit(player.progress, boostSpeedLimit, activeTrack.corners), this.speed + 38 * delta)
+      this.boost = Math.max(0, this.boost - 20 * delta)
     } else {
-      this.boost = Math.min(100, this.boost + 5 * delta)
+      this.boost = Math.min(100, this.boost + 6 * delta)
     }
     if (!input.accelerate && !input.brake && this.pitTimer === 0) {
       this.speed = Math.max(0, this.speed - (2 + this.speed * 0.025) * delta)
@@ -603,12 +644,13 @@ export class RaceSimulation {
 
     const steeringGrip = 1 - Math.min(this.speed / 480, 0.42)
     const compoundGrip = this.tire === 'SOFT' ? 1.0 : this.tire === 'MEDIUM' ? 0.97 : 0.94
-    // Multiplicateur combiné : Grip composé * Décorateur de grip * Stratégie de rythme
-    const totalGrip = compoundGrip * this.playerCarComponent.getGripMultiplier()
+    const tyreLifeFactor = 1 - Math.min(0.18, Math.max(0, (100 - this.getTyreLife()) / 100) * 0.18)
+    // Multiplicateur combiné : Grip composé * usure * Décorateur de grip
+    const totalGrip = compoundGrip * tyreLifeFactor * this.playerCarComponent.getGripMultiplier()
     // Positive lane offsets render to screen-left, so invert input to match the camera view.
     const steeringInput = Number(input.left) - Number(input.right)
     const speedFactor = Math.min(this.speed / 90, 1)
-    const targetLateralVelocity = steeringInput * 0.82 * steeringGrip * totalGrip * speedFactor
+    const targetLateralVelocity = steeringInput * 0.68 * steeringGrip * totalGrip * speedFactor
     const maxSteeringAngle = 0.28 - 0.245 * Math.min(this.speed / 300, 1)
     const targetSteeringAngle = steeringInput * maxSteeringAngle
     player.steeringAngle += (targetSteeringAngle - player.steeringAngle) * (1 - Math.exp(-12 * delta))
@@ -621,7 +663,7 @@ export class RaceSimulation {
     }
 
     const offTrack = Math.abs(player.lane) > 0.62
-    const playerRate = this.speed / 3.6 / TRACK_LENGTH_METERS
+    const playerRate = (this.speed / 3.6 / TRACK_LENGTH_METERS) * VISUAL_SPEED_SCALE
     player.progress += playerRate * delta
     this.distance += playerRate * delta
     this.currentLapTime += delta
@@ -687,8 +729,8 @@ export class RaceSimulation {
         if (gap <= 0) continue
         const gapMeters = gap * TRACK_LENGTH_METERS
         const laneGap = Math.abs(other.lane - frameCar.lane)
-        if (raceDirector.status === 'green' && gapMeters < 25 && gapMeters > 4 && laneGap < 0.3 && other.speed > 5) {
-          slipstreamBoost = 15
+        if (raceDirector.status === 'green' && gapMeters < 32 && gapMeters > 4 && laneGap < 0.36 && other.speed > 5) {
+          slipstreamBoost = 22
         }
         if (gapMeters <= passLookAhead && laneGap < CAR_WID + 0.04 && gapMeters < blockingGapMeters) {
           blockingCar = other
@@ -698,9 +740,9 @@ export class RaceSimulation {
 
       if (!passingTarget && blockingCar) {
         const closingSpeed = frameCar.speed - blockingCar.speed
-        const isWorthPassing = closingSpeed > 3 || (blockingCar.speed < 1 && frameCar.speed > 25)
+        const isWorthPassing = closingSpeed > 2 || slipstreamBoost > 0 || (blockingCar.speed < 1 && frameCar.speed > 25)
         if (isWorthPassing) {
-          const requiredOffset = CAR_WID + 0.08
+          const requiredOffset = CAR_WID + 0.14
           const candidates = [
             clampLane(blockingCar.lane - requiredOffset),
             clampLane(blockingCar.lane + requiredOffset),
@@ -719,13 +761,24 @@ export class RaceSimulation {
         }
       }
 
-      const targetLane = passingLane ?? 0
-      const laneSpeed = Math.max(-0.55, Math.min(0.55, (targetLane - car.lane) * 2.2))
+      let targetLane = passingLane ?? 0
+      // Side-by-side defensive respect: gently leave racing room when a car is alongside
+      for (const other of trafficFrame) {
+        if (other.id === car.id || other.retired) continue
+        const sideGap = Math.abs(signedLapGap(frameCar.progress, other.progress))
+        const laneDiff = frameCar.lane - other.lane
+        if (sideGap < CAR_LEN * 1.25 && Math.abs(laneDiff) < CAR_WID + 0.24) {
+          const pushDir = Math.abs(laneDiff) > 0.01 ? Math.sign(laneDiff) : (car.id < other.id ? -1 : 1)
+          targetLane = clampLane(other.lane + pushDir * (CAR_WID + 0.24))
+          break
+        }
+      }
+      const laneSpeed = Math.max(-0.58, Math.min(0.58, (targetLane - car.lane) * 2.4))
       car.lateralVelocity += (laneSpeed - car.lateralVelocity) * (1 - Math.exp(-3.6 * delta))
       car.steeringAngle = Math.max(-0.22, Math.min(0.22, Math.atan2(car.lateralVelocity * LANE_METERS, Math.max(car.speed / 3.6, 4)) * 1.4))
       car.lane = clampLane(car.lane + car.lateralVelocity * delta)
 
-      const speedLimit = cornerSpeedLimit(car.progress, aiTopSpeed + slipstreamBoost)
+      const speedLimit = cornerSpeedLimit(car.progress, aiTopSpeed + slipstreamBoost, activeTrack.corners)
       let targetSpeed = speedLimit
       const hasClearedBlocker = blockingCar && Math.abs(frameCar.lane - blockingCar.lane) >= CAR_WID + 0.05
       if (blockingCar && !hasClearedBlocker) {
@@ -734,10 +787,10 @@ export class RaceSimulation {
         const relativeSpeedMs = blockingCar.speed / 3.6 + Math.sqrt(2 * 9 * availableDistance)
         targetSpeed = Math.min(targetSpeed, relativeSpeedMs * 3.6)
       }
-      const accelerationRate = targetSpeed >= car.speed ? 100 : 140
+      const accelerationRate = targetSpeed >= car.speed ? 46 : 105
       car.speed += Math.sign(targetSpeed - car.speed) * Math.min(Math.abs(targetSpeed - car.speed), accelerationRate * delta)
 
-      car.progress += (car.speed / 3.6 / TRACK_LENGTH_METERS) * delta
+      car.progress += (car.speed / 3.6 / TRACK_LENGTH_METERS) * VISUAL_SPEED_SCALE * delta
     })
 
     // ------------------------------------------------------------------------
@@ -774,15 +827,20 @@ export class RaceSimulation {
           const separateSideways = !sameLaneContact && lateralOverlapMeters < longitudinalOverlapMeters && canSeparateLaterally
 
           if (separateSideways) {
+            const relLatSpeed = Math.abs(first.lateralVelocity - second.lateralVelocity)
+            const bounce = Math.min(0.45, 0.18 + relLatSpeed * 0.42)
+            // Realistic tyre/sidepod rubbing drag proportional to overlap & speed
+            const scrubFirst = (2.8 + first.speed * 0.022) * (0.4 + lateralOverlap * 2.0) * Math.max(delta * 4.5, 0.12)
+            const scrubSecond = (2.8 + second.speed * 0.022) * (0.4 + lateralOverlap * 2.0) * Math.max(delta * 4.5, 0.12)
             if (!first.retired) {
               first.lane = firstLaneAfterCorrection
-              first.lateralVelocity -= dir * 0.16
-              first.speed = Math.max(0, first.speed - 2)
+              first.lateralVelocity = first.lateralVelocity * 0.55 - dir * bounce
+              first.speed = Math.max(0, first.speed - scrubFirst)
             }
             if (!second.retired) {
               second.lane = secondLaneAfterCorrection
-              second.lateralVelocity += dir * 0.16
-              second.speed = Math.max(0, second.speed - 2)
+              second.lateralVelocity = second.lateralVelocity * 0.55 + dir * bounce
+              second.speed = Math.max(0, second.speed - scrubSecond)
             }
           } else {
             const firstIsTrailing = gap > 0 || (absGap < 1e-9 && first.speed <= second.speed)
@@ -800,33 +858,50 @@ export class RaceSimulation {
             if (!trailing.retired && !leading.retired) {
               const closingSpeed = trailing.speed - leading.speed
               if (closingSpeed > 0) {
-                const transfer = Math.min(closingSpeed * 0.28, 24)
+                const transfer = Math.min(closingSpeed * 0.35, 28)
                 trailing.speed = Math.max(0, trailing.speed - transfer)
-                leading.speed = Math.min(345, leading.speed + transfer * 0.22)
+                leading.speed = Math.min(345, leading.speed + transfer * 0.26)
               }
             } else if (!trailing.retired) {
-              trailing.speed = Math.max(0, trailing.speed - Math.min(24, trailing.speed * 0.28))
+              trailing.speed = Math.max(0, trailing.speed - Math.min(26, trailing.speed * 0.3))
             }
           }
 
-          // Scale feedback and damage to the relative speed, rather than treating every brush as a crash.
+          // Sync player speedometer immediately on any contact (front, rear, or side-by-side)
+          if (first.isPlayer) this.speed = first.speed
+          if (second.isPlayer) this.speed = second.speed
+
+          // Scale feedback, sparks, audio and damage to the contact type & relative speed.
           const pairKey = first.id < second.id ? `${first.id}:${second.id}` : `${second.id}:${first.id}`
           if (!this.collisionCooldowns.has(pairKey)) {
-            this.collisionCooldowns.set(pairKey, 0.55)
+            this.collisionCooldowns.set(pairKey, separateSideways ? 0.28 : 0.5)
             if (first.isPlayer || second.isPlayer) {
               const rival = first.isPlayer ? second : first
-              const playerCar = first.isPlayer ? first : second
               const speedDelta = Math.abs(first.speed - second.speed)
               const lateralImpact = Math.abs(first.lateralVelocity - second.lateralVelocity)
-              const impactForce = Math.min(1, speedDelta / 90 + lateralImpact * 0.12 + lateralOverlap * 0.25)
-              this.speed = playerCar.speed
-              this.boost = Math.max(0, this.boost - 2 - impactForce * 8)
-              if (impactForce > 0.4) this.damageCooldown = Math.max(this.damageCooldown, 3 + impactForce * 10)
+              const impactForce = Math.min(1, speedDelta / 85 + lateralImpact * 0.18 + lateralOverlap * 0.3)
+              const contactType: 'scrape' | 'bump' | 'crash' =
+                separateSideways && impactForce < 0.45
+                  ? 'scrape'
+                  : impactForce > 0.55
+                    ? 'crash'
+                    : 'bump'
+              this.boost = Math.max(0, this.boost - (contactType === 'scrape' ? 1.5 : 3) - impactForce * 6)
+              if (impactForce > 0.42) this.damageCooldown = Math.max(this.damageCooldown, 3 + impactForce * 10)
+
+              const contactProgress = first.progress + gap * 0.5
+              const contactLane = (first.lane + second.lane) * 0.5
 
               RaceEventBus.getInstance().publish({
                 type: 'race:crash',
-                message: `${impactForce > 0.6 ? 'Choc' : 'Contact'} avec ${rival.name.split(' ').at(-1)} (#${rival.number}) · intensité ${Math.round(impactForce * 100)} %`,
+                message:
+                  contactType === 'scrape'
+                    ? `Frottement roue-à-roue avec ${rival.name.split(' ').at(-1)} (#${rival.number})`
+                    : `${contactType === 'crash' ? 'Choc' : 'Contact'} avec ${rival.name.split(' ').at(-1)} (#${rival.number}) · intensité ${Math.round(impactForce * 100)} %`,
                 intensity: impactForce,
+                contactType,
+                contactProgress,
+                contactLane,
               })
             }
           }
@@ -930,12 +1005,15 @@ export class RaceSimulation {
       },
     }
 
+    const { gear, rpm } = computeGearAndRpm(this.speed)
+
     return {
       cars: this.cars.map((car) => ({ ...car })),
       speed: Math.round(this.speed),
       lap: this.lap,
       totalLaps: this.totalLaps,
       session: this.session,
+      trackId: this.selectedTrackId,
       position,
       overtakes: this.overtakes,
       playerGap,
@@ -948,8 +1026,15 @@ export class RaceSimulation {
       status: raceDirector.status,
       tire: this.tire,
       tireAge: Math.floor(this.tireAge),
+      tyreLife: this.getTyreLife(),
       pitTimer: this.pitTimer,
       aeroDamageRemaining: Math.ceil(this.damageCooldown),
+      inDrsZone: this.inDrsZone,
+      drsActive: this.drsActive,
+      inSlipstream: this.inSlipstream,
+      isBraking: this.isBraking,
+      gear,
+      rpm,
       engine: engineProd.getSupplier(),
       garage: this.teamGarage.getName(),
       pace: this.strategyContext.getStrategy().name,
@@ -961,6 +1046,11 @@ export class RaceSimulation {
       bestLapTime: this.bestLapTime,
       patterns: patternDiagnostics,
     }
+  }
+
+  private getTyreLife(): number {
+    const maxLife = this.tire === 'SOFT' ? 18 : this.tire === 'MEDIUM' ? 30 : 45
+    return Math.round(Math.max(0, Math.min(100, (1 - this.tireAge / maxLife) * 100)))
   }
 
   private getClassificationOrder() {

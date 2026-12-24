@@ -43,6 +43,9 @@ export type RaceEvent = {
   strategy?: string;
   mode?: string;
   intensity?: number;
+  contactType?: "scrape" | "bump" | "crash";
+  contactProgress?: number;
+  contactLane?: number;
 };
 
 export const TEAMS_DATA = [

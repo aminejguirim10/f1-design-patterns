@@ -3,6 +3,7 @@ export class RaceAudio {
   private context: AudioContext | null = null
   private engine: OscillatorNode | null = null
   private subEngine: OscillatorNode | null = null
+  private harmonicEngine: OscillatorNode | null = null
   private engineGain: GainNode | null = null
   private engineFilter: BiquadFilterNode | null = null
   private musicGain: GainNode | null = null
@@ -17,29 +18,37 @@ export class RaceAudio {
     if (!this.engine) {
       this.engine = this.context.createOscillator()
       this.subEngine = this.context.createOscillator()
+      this.harmonicEngine = this.context.createOscillator()
       this.engineFilter = this.context.createBiquadFilter()
       this.engineGain = this.context.createGain()
       this.musicGain = this.context.createGain()
       const compressor = this.context.createDynamicsCompressor()
       this.engine.type = 'sawtooth'
-      this.subEngine.type = 'square'
-      this.engine.frequency.value = 78
-      this.subEngine.frequency.value = 39
+      this.subEngine.type = 'triangle'
+      this.harmonicEngine.type = 'sawtooth'
+      this.engine.frequency.value = 95
+      this.subEngine.frequency.value = 47.5
+      this.harmonicEngine.frequency.value = 190
       this.engineFilter.type = 'lowpass'
-      this.engineFilter.frequency.value = 520
+      this.engineFilter.frequency.value = 620
       this.engineGain.gain.value = 0
-      this.musicGain.gain.value = 0.34
+      this.musicGain.gain.value = 0.28
+      const harmonicGain = this.context.createGain()
+      harmonicGain.gain.value = 0.25
       this.engine.connect(this.engineFilter)
       this.subEngine.connect(this.engineFilter)
+      this.harmonicEngine.connect(harmonicGain)
+      harmonicGain.connect(this.engineFilter)
       this.engineFilter.connect(this.engineGain)
       this.engineGain.connect(compressor)
       this.musicGain.connect(compressor)
       compressor.connect(this.context.destination)
       this.engine.start()
       this.subEngine.start()
+      this.harmonicEngine.start()
     }
     this.engineGain?.gain.setTargetAtTime(0.055, this.context.currentTime, 0.1)
-    this.musicGain?.gain.setTargetAtTime(0.34, this.context.currentTime, 0.3)
+    this.musicGain?.gain.setTargetAtTime(0.28, this.context.currentTime, 0.3)
     if (this.scoreTimer === null) {
       this.beat = 0
       this.scoreTimer = window.setInterval(() => this.playScoreBeat(), 260)
@@ -55,13 +64,16 @@ export class RaceAudio {
     this.musicGain?.gain.setTargetAtTime(0, this.context.currentTime, 0.16)
   }
 
-  setEngineSpeed(speed: number, active: boolean) {
+  setEngineSpeed(speed: number, active: boolean, rpm?: number) {
     if (!this.context || !this.engine || !this.subEngine || !this.engineFilter || !this.engineGain) return
     const now = this.context.currentTime
-    this.engine.frequency.setTargetAtTime(72 + speed * 2.25, now, 0.055)
-    this.subEngine.frequency.setTargetAtTime(36 + speed * 1.12, now, 0.065)
-    this.engineFilter.frequency.setTargetAtTime(260 + speed * 8, now, 0.08)
-    this.engineGain.gain.setTargetAtTime(active ? 0.055 : 0.008, now, 0.12)
+    const normalizedRpm = rpm !== undefined ? Math.max(0.1, Math.min(1, rpm)) : Math.max(0.1, Math.min(1, speed / 340))
+    const baseFreq = 82 + normalizedRpm * 285 + (speed / 340) * 65
+    this.engine.frequency.setTargetAtTime(baseFreq, now, 0.035)
+    this.subEngine.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.04)
+    this.harmonicEngine?.frequency.setTargetAtTime(baseFreq * 2.0, now, 0.035)
+    this.engineFilter.frequency.setTargetAtTime(320 + normalizedRpm * 2200, now, 0.05)
+    this.engineGain.gain.setTargetAtTime(active ? 0.04 + normalizedRpm * 0.035 : 0.008, now, 0.1)
   }
 
   playShift() {
@@ -106,6 +118,33 @@ export class RaceAudio {
 
     osc.start(now)
     osc.stop(now + 0.2)
+  }
+
+  playScrape(intensity: number = 0.4) {
+    if (!this.context || !this.musicGain) return
+    const now = this.context.currentTime
+    const duration = 0.14
+    const sampleCount = Math.floor(this.context.sampleRate * duration)
+    const buffer = this.context.createBuffer(1, sampleCount, this.context.sampleRate)
+    const data = buffer.getChannelData(0)
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / sampleCount)
+    }
+    const noise = this.context.createBufferSource()
+    noise.buffer = buffer
+    const filter = this.context.createBiquadFilter()
+    filter.type = 'bandpass'
+    filter.frequency.setValueAtTime(1600 + intensity * 1200, now)
+    filter.Q.value = 3.2
+    const gain = this.context.createGain()
+    const volume = Math.min(0.18, Math.max(0.05, intensity * 0.16))
+    gain.gain.setValueAtTime(volume, now)
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration)
+    noise.connect(filter)
+    filter.connect(gain)
+    gain.connect(this.musicGain)
+    noise.start(now)
+    noise.stop(now + duration)
   }
 
   setSkid(amount: number) {
