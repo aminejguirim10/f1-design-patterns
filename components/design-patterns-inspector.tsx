@@ -280,7 +280,7 @@ export function DesignPatternsInspector({ patterns, simulation, onClose }: Props
               <div className="p-4 rounded-xl bg-gradient-to-r from-red-950/30 via-zinc-900 to-zinc-900 border border-red-900/30 flex items-start gap-3">
                 <Info className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
                 <div className="text-xs text-zinc-300 leading-relaxed">
-                  <strong className="text-white">Note pour l'enseignant :</strong> Ces patrons ne sont pas déclaratifs ou passifs. À chaque tick de simulation (60 Hz), la vitesse de pointe est calculée par délégation polymorphique à l'objet <code>RaceState</code>, le grip et la traînée sont modifiés dynamiquement par la pile de <code>CarDecorator</code>, et les données de télémétrie transitent par le <code>TelemetryCacheProxy</code>.
+                  <strong className="text-white">Exécution en direct :</strong> Ces patrons ne sont pas déclaratifs ou passifs. À chaque tick de simulation (60 Hz), la vitesse de pointe est calculée par délégation polymorphique à l'objet <code>RaceState</code>, le grip et la traînée sont modifiés dynamiquement par la pile de <code>CarDecorator</code>, et les données de télémétrie transitent par le <code>TelemetryCacheProxy</code>.
                 </div>
               </div>
 
@@ -294,19 +294,19 @@ export function DesignPatternsInspector({ patterns, simulation, onClose }: Props
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <Sliders className="w-4 h-4 text-amber-400" />
-                    Patron State (État) · Cours State.pdf (Slides 10-16)
+                    Patron State (État)
                   </h3>
                   <span className="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
                     Comportemental
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  Dans le cours (slides 7-10), le problème majeur de l'automate fini est l'accumulation de blocs conditionnels <code>if/switch</code> énormes et difficiles à maintenir. La solution consiste à extraire chaque état dans une classe concrète implémentant l'interface commune <code>RaceState</code>.
+                  Le problème majeur de l'automate fini est l'accumulation de blocs conditionnels <code>if/switch</code> énormes et difficiles à maintenir. La solution consiste à extraire chaque état dans une classe concrète implémentant l'interface commune <code>RaceState</code>.
                 </p>
 
                 {/* UML Structure representation */}
                 <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-xs text-zinc-300 space-y-2">
-                  <div className="text-amber-400 font-semibold">// Architecture UML conforme au slide 13 :</div>
+                  <div className="text-amber-400 font-semibold">// Architecture UML :</div>
                   <div>• <strong>Context</strong> : <code>RaceDirector</code> (stocke <code>state: RaceState</code>, délègue <code>getMaxSpeed()</code>)</div>
                   <div>• <strong>«interface» State</strong> : <code>RaceState</code> (méthodes : <code>getMaxSpeed()</code>, <code>isDRSAllowed()</code>, <code>executeAction()</code>)</div>
                   <div>• <strong>ConcreteStates</strong> : <code>GreenFlagState</code>, <code>SafetyCarState</code>, <code>VirtualSafetyCarState</code>, <code>RedFlagState</code>, <code>FinishedState</code></div>
@@ -387,14 +387,14 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <Layers className="w-4 h-4 text-blue-400" />
-                    Patron Décorateur · Cours Décorateur.pdf (Slides 12-18)
+                    Patron Décorateur
                   </h3>
                   <span className="text-xs px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
                     Structurel
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  Conformément au cours (slide 9 : « l'héritage est statique »), le décorateur utilise la composition (attribut <code>protected wrappee: CarComponent</code>) pour empiler dynamiquement de nouveaux comportements au moment de l'exécution sans modifier la classe de base.
+                  L'héritage étant statique, le décorateur utilise la composition (attribut <code>protected wrappee: CarComponent</code>) pour empiler dynamiquement de nouveaux comportements au moment de l'exécution sans modifier la classe de base.
                 </p>
 
                 {/* Visual Stack of Wrappers */}
@@ -475,14 +475,14 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <FolderTree className="w-4 h-4 text-purple-400" />
-                    Patron Composite (Arbre d'objets) · Cours Composite.pdf (Slides 10-14 & 27)
+                    Patron Composite (Arbre d'objets)
                   </h3>
                   <span className="text-xs px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
                     Structurel
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  Dans le cours (slide 10 & 27), le patron Composite permet de traiter uniformément des composants simples (feuilles <code>Leaf</code>) et leurs compositions (<code>Composite</code>) via une interface commune <code>RaceElement</code> sans que le client ait à distinguer leur niveau d'imbrication.
+                  Le patron Composite permet de traiter uniformément des composants simples (feuilles <code>Leaf</code>) et leurs compositions (<code>Composite</code>) via une interface commune <code>RaceElement</code> sans que le client ait à distinguer leur niveau d'imbrication.
                 </p>
 
                 {/* Tree Visualization */}
@@ -540,14 +540,14 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <Cpu className="w-4 h-4 text-cyan-400" />
-                    Patron Factory Method (Méthode Fabrique) · Cours Factory.pdf (Slides 9-12 & 21-22)
+                    Patron Factory Method (Méthode Fabrique)
                   </h3>
                   <span className="text-xs px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                     Création
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  Conforme au slide 22 : La classe abstraite <code>DriverCreator</code> déclare la méthode abstraite <code>factoryMethod(): DriverProduct</code> et fournit <code>prepareDriver()</code>. Les créateurs concrets (<code>ChampionshipDriverCreator</code>, <code>RookieDriverCreator</code>) instancient les produits sans coupler le code client aux classes concrètes.
+                  La classe abstraite <code>DriverCreator</code> déclare la méthode abstraite <code>factoryMethod(): DriverProduct</code> et fournit <code>prepareDriver()</code>. Les créateurs concrets (<code>ChampionshipDriverCreator</code>, <code>RookieDriverCreator</code>) instancient les produits sans coupler le code client aux classes concrètes.
                 </p>
                 <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-xs text-zinc-300 space-y-1.5">
                   <div>• <strong>Créateur Abstrait</strong> : <code>DriverCreator</code></div>
@@ -562,14 +562,14 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <Cpu className="w-4 h-4 text-cyan-400" />
-                    Patron Abstract Factory (Fabrique Abstraite) · Cours AbstractFactory.pdf (Slides 12-16)
+                    Patron Abstract Factory (Fabrique Abstraite)
                   </h3>
                   <span className="text-xs px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                     Création
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  Conforme aux slides 12-16 : L'interface <code>TeamPackageFactory</code> déclare les méthodes de création pour une famille complète de produits cohérents (<code>createEngine(): Engine</code>, <code>createAero(): AeroPackage</code>, <code>createStrategy(): PitStrategyPlan</code>).
+                  L'interface <code>TeamPackageFactory</code> déclare les méthodes de création pour une famille complète de produits cohérents (<code>createEngine(): Engine</code>, <code>createAero(): AeroPackage</code>, <code>createStrategy(): PitStrategyPlan</code>).
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
@@ -610,7 +610,7 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    Patron Singleton (Cours Intro slides 13-19)
+                    Patron Singleton
                   </h4>
                   <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono">
                     Constructeur Privé + getInstance()
@@ -640,14 +640,14 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
                     <Radio className="w-4 h-4 text-purple-400" />
-                    Patron Observer (Cours Intro slides 42-54)
+                    Patron Observer
                   </h4>
                   <span className="text-xs px-2 py-0.5 rounded bg-purple-500/20 text-purple-300">
                     Sujet / Observateurs
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300">
-                  Conforme aux slides 44-48 (<code>Subject</code> avec <code>attach()</code>, <code>detach()</code>, <code>notifyObservers()</code> et <code>Observer</code> avec <code>update()</code>).
+                  Architecture Sujet / Observateurs : <code>RaceEventBus</code> centralise l'abonnement (<code>subscribe()</code>) et diffuse les événements aux composants abonnés (<code>Observer</code>).
                 </p>
                 <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 text-xs space-y-1 text-zinc-300">
                   <div>• <strong>Subject (Sujet)</strong> : <code>RaceEventBus</code> notifie tous les abonnés lors des drapeaux, arrêts au stand et franchissements de ligne.</div>
@@ -660,14 +660,14 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
                     <Zap className="w-4 h-4 text-yellow-400" />
-                    Patron Strategy (Cours Intro slides 55-61)
+                    Patron Strategy
                   </h4>
                   <span className="text-xs px-2 py-0.5 rounded bg-yellow-500/20 text-yellow-300">
                     Stratégie de Rythme
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300">
-                  Conforme aux slides 56-60 (<code>Strategy</code> interface avec <code>Context</code> qui échange l'algorithme à chaud selon le choix du joueur).
+                  L'interface <code>PaceStrategy</code> permet au contexte <code>StrategyContext</code> d'échanger l'algorithme de rythme et d'usure à chaud selon le choix du joueur.
                 </p>
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   <div className={`p-2.5 rounded-lg border text-center ${patterns.strategy.name.includes('Attaque') ? 'border-red-500 bg-red-950/30' : 'border-zinc-800 bg-zinc-950'}`}>
@@ -690,7 +690,7 @@ const drsAllowed = raceDirector.isDRSAllowed();
                 <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-2">
                   <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
                     <Gauge className="w-4 h-4 text-blue-400" />
-                    Patron Proxy (Cours Intro slides 34-41)
+                    Patron Proxy
                   </h4>
                   <p className="text-xs text-zinc-400">
                     Proxy virtuel et de mise en cache (<code>TelemetryCacheProxy</code>). Empêche les calculs de physique lourds redondants à chaque rafraîchissement d'image.
